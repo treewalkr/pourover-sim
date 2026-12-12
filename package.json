@@ -4,7 +4,7 @@
   "private": true,
   "description": "Navier–Stokes simulation of a V60 pour-over: free-surface flow through a porous coffee bed.",
   "scripts": {
-    "test": "node --test test/",
+    "test": "node --test \"test/*.test.ts\"",
     "typecheck": "tsc",
     "build": "node scripts/build.ts",
     "dev": "node scripts/build.ts --watch",
