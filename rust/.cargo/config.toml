@@ -1,0 +1,6 @@
+[build]
+target = "wasm32-unknown-unknown"
+
+[target.wasm32-unknown-unknown]
+# The page hands the module its memory, sized for the grid and the particles, and never grows it.
+rustflags = ["-C", "link-arg=--import-memory", "-C", "link-arg=--export=__heap_base", "-C", "link-arg=-zstack-size=65536"]

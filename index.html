@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V60 pour-over · Navier–Stokes</title>
+<link rel="stylesheet" href="src/style.css">
+<!-- standalone:start -->
+<style>
+  html { background: #f0e9de; }
+  body { margin: 0; }
+  .v60 { max-width: 1160px; margin: 0 auto; padding: 20px; grid-template-columns: auto minmax(300px, 400px); justify-content: center; gap: 28px; }
+  .stage { height: min(calc(100vh - 40px), 940px); }
+  @media (max-width: 820px) {
+    .v60 { grid-template-columns: minmax(0, 1fr); padding: 16px; }
+    .stage { height: auto; width: 100%; }
+  }
+</style>
+<!-- standalone:end -->
+</head>
+<body>
+<main class="v60">
+  <section class="stage" id="stage" aria-label="Simulation of water poured from a kettle through a V60 dripper into a server. Press and drag to pour by hand.">
+    <canvas class="bg"></canvas>
+    <canvas class="gl"></canvas>
+    <canvas class="fg"></canvas>
+    <div class="clock" id="clock">0:00</div>
+    <div class="chip" id="phase">Bloom</div>
+    <div class="hint" id="hint" hidden><span>Press and drag here to pour</span></div>
+    <div class="scale" id="scale" hidden>
+      <strong id="scaleName">Speed</strong>
+      <i></i>
+      <span id="scaleMin">0</span><span id="scaleMax">1.6 m/s</span>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <!-- standalone:start -->
+    <header>
+      <h1>V60 pour-over</h1>
+      <p class="sub">Navier–Stokes flow with a free surface and heat, draining through a coffee bed that wicks, swells, clogs and shifts under the pour. Solved at real size: the whole dripper in 3D, or as a cone around its axis in real time.</p>
+    </header>
+    <!-- standalone:end -->
+
+    <div class="actions">
+      <button class="primary" id="brew" type="button">Brew a recipe</button>
+      <button id="pause" type="button" aria-pressed="false">Pause</button>
+      <button id="reset" type="button">Empty and pour by hand</button>
+    </div>
+
+    <section aria-label="Where the water is">
+      <h2>Where the water is</h2>
+      <ul class="legend" id="legend"></ul>
+      <div class="chart" id="chart">
+        <svg tabindex="0" role="img" aria-label="Line chart of grams poured, standing above the grounds and in the server over time. Use the arrow keys to read values."></svg>
+        <div class="tip" hidden></div>
+      </div>
+      <details id="tableWrap">
+        <summary>Data table</summary>
+        <table>
+          <thead><tr><th>Time</th><th>Poured (g)</th><th>Above the grounds (g)</th><th>In server (g)</th></tr></thead>
+          <tbody id="tableBody"></tbody>
+        </table>
+      </details>
+    </section>
+
+    <dl class="stats">
+      <div><dt>Ratio</dt><dd id="sRatio">–</dd></div>
+      <div><dt>Held by grounds</dt><dd id="sHeld">–</dd></div>
+      <div><dt>Filter clogging</dt><dd id="sClog">–</dd></div>
+      <div><dt>Strength (TDS)</dt><dd id="sTds">–</dd></div>
+      <div><dt>Extraction</dt><dd id="sEy">–</dd></div>
+      <div><dt>Drip rate</dt><dd id="sDrip">–</dd></div>
+      <div><dt>Water in dripper</dt><dd id="sBrewT">–</dd></div>
+      <div><dt>Coffee bed</dt><dd id="sBedT">–</dd></div>
+      <div><dt>In the server</dt><dd id="sCupT">–</dd></div>
+    </dl>
+
+    <section class="controls" aria-label="Controls">
+      <div class="field" role="radiogroup" aria-label="Model">
+        <span class="label">Model <span style="color: var(--ink-2)">(restarts)</span></span><span></span>
+        <div class="seg">
+          <label><input type="radio" name="model" value="3d" checked><span>Whole dripper, 3D</span></label>
+          <label><input type="radio" name="model" value="2d"><span>Round the axis, fast</span></label>
+        </div>
+      </div>
+      <div class="field" role="radiogroup" aria-label="Pour" id="patternField">
+        <span class="label">Pour <span style="color: var(--ink-2)">(3D only)</span></span><span></span>
+        <div class="seg">
+          <label><input type="radio" name="pattern" value="circles" checked><span>In circles</span></label>
+          <label><input type="radio" name="pattern" value="still"><span>Held still</span></label>
+        </div>
+      </div>
+      <div class="field">
+        <label for="flow">Kettle flow</label><output id="flowOut" for="flow"></output>
+        <input id="flow" type="range" min="2" max="10" step="0.5" value="6">
+      </div>
+      <div class="field">
+        <label for="height">Pour height</label><output id="heightOut" for="height"></output>
+        <input id="height" type="range" min="0" max="30" step="0.5" value="10">
+      </div>
+      <div class="field">
+        <label for="temp">Kettle temperature</label><output id="tempOut" for="temp"></output>
+        <input id="temp" type="range" min="80" max="100" step="1" value="93">
+      </div>
+      <div class="field">
+        <label for="grind">Grind</label><output id="grindOut" for="grind"></output>
+        <input id="grind" type="range" min="0" max="100" step="1" value="50">
+      </div>
+      <div class="field">
+        <label for="dose">Coffee dose <span style="color: var(--ink-2)">(restarts)</span></label><output id="doseOut" for="dose"></output>
+        <input id="dose" type="range" min="10" max="20" step="1" value="15">
+      </div>
+      <div class="field">
+        <label for="ratio">Brew ratio</label><output id="ratioOut" for="ratio"></output>
+        <input id="ratio" type="range" min="12" max="17" step="0.5" value="15">
+      </div>
+      <div class="field" role="radiogroup" aria-label="View">
+        <span class="label">View</span><span></span>
+        <div class="seg">
+          <label><input type="radio" name="view" value="liquid" checked><span>Liquid</span></label>
+          <label><input type="radio" name="view" value="speed"><span>Speed</span></label>
+          <label><input type="radio" name="view" value="pressure"><span>Pressure</span></label>
+          <label><input type="radio" name="view" value="heat"><span>Heat</span></label>
+          <label><input type="radio" name="view" value="particles"><span>Particles</span></label>
+        </div>
+      </div>
+      <div class="field" role="radiogroup" aria-label="Playback speed">
+        <span class="label">Playback</span><span></span>
+        <div class="seg">
+          <label><input type="radio" name="speed" value="0.25"><span>¼×</span></label>
+          <label><input type="radio" name="speed" value="0.5"><span>½×</span></label>
+          <label><input type="radio" name="speed" value="1" checked><span>1×</span></label>
+          <label><input type="radio" name="speed" value="2"><span>2×</span></label>
+        </div>
+      </div>
+      <div class="field" role="radiogroup" aria-label="Grid detail">
+        <span class="label">Grid detail <span style="color: var(--ink-2)">(restarts)</span></span><span></span>
+        <div class="seg">
+          <label><input type="radio" name="detail" value="fast"><span>2 mm</span></label>
+          <label><input type="radio" name="detail" value="balanced" checked><span>1.5 mm</span></label>
+          <label><input type="radio" name="detail" value="fine"><span>1.2 mm</span></label>
+        </div>
+      </div>
+    </section>
+
+    <p class="note" id="perf"></p>
+    <p class="note" id="modelNote"></p>
+    <p class="note">Strength, extraction and clogging come from simple models with plausible values, so read them as trends.</p>
+  </aside>
+</main>
+<script src="dist/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+# macOS
+.DS_Store
+
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+rust/target/
+
+# Tool caches
+.impeccable/
+
+# Logs and local settings
+*.log
+.env
+.env.*
+
+# Notes and drafts (the README is kept)
+*.md
+!README.md

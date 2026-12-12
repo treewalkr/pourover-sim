@@ -1,0 +1,22 @@
+{
+  "name": "pourover-sim",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Navier–Stokes simulation of a V60 pour-over: free-surface flow through a porous coffee bed.",
+  "scripts": {
+    "test": "node --test test/",
+    "typecheck": "tsc",
+    "build": "node scripts/build.ts",
+    "dev": "node scripts/build.ts --watch",
+    "build:kernels": "node scripts/build-kernels.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=23.6"
+  }
+}
