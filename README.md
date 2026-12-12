@@ -1,6 +1,7 @@
 # pourover-sim
 
-An interactive fluid simulation of brewing with a Hario V60. Water pours from a
+An interactive fluid simulation of brewing with a Hario V60, live at
+<https://v60.pinroj.com>. Water pours from a
 gooseneck kettle, pools in the cone, seeps through the coffee bed and drips
 into the server.
 
@@ -53,6 +54,7 @@ npm test                # physics checks, under Node
 npm run typecheck       # tsc, strict
 npm run build           # writes dist/app.js, dist/v60.html (standalone) and dist/v60-embed.html
 npm run dev             # rebuilds dist/app.js on every change; reload index.html
+npm run deploy          # builds and deploys dist/site to Cloudflare (needs `cf auth login`)
 npm run build:kernels   # recompiles rust/ into src/kernels.ts (needs Rust and its wasm32 target)
 ```
 

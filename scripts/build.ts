@@ -2,6 +2,7 @@
 // single self-contained pages:
 //   dist/v60.html        – the standalone app
 //   dist/v60-embed.html  – the same without page chrome, for embedding in a host page
+//   dist/site/index.html – the standalone app again, as the only file of the deployed site
 // With --watch, rebuilds dist/app.js on every change instead (for index.html).
 import { build, context, type BuildOptions } from 'esbuild';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -30,5 +31,10 @@ if (process.argv.includes('--watch')) {
     html = html.replace(/<script src="([^"]+)"><\/script>/g, (_, src: string) => `<script>\n${read(src).replace(/<\/script/g, '<\\/script')}</script>`);
     writeFileSync(`${root}dist/${name}`, html);
     console.log(`dist/${name}  ${(html.length / 1024).toFixed(1)} kB`);
+    // The deployed site is the standalone page alone (npm run deploy).
+    if (!embed) {
+      mkdirSync(`${root}dist/site`, { recursive: true });
+      writeFileSync(`${root}dist/site/index.html`, html);
+    }
   }
 }

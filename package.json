@@ -8,10 +8,12 @@
     "typecheck": "tsc",
     "build": "node scripts/build.ts",
     "dev": "node scripts/build.ts --watch",
-    "build:kernels": "node scripts/build-kernels.ts"
+    "build:kernels": "node scripts/build-kernels.ts",
+    "deploy": "npm run build && cf deploy dist/site"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "cf": "^1.1.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2"
   },

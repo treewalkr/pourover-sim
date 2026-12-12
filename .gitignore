@@ -7,6 +7,7 @@ node_modules/
 # Build output
 dist/
 rust/target/
+.cloudflare/
 
 # Tool caches
 .impeccable/
