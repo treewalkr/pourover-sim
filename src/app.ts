@@ -54,6 +54,21 @@ const DETAIL_3D: Record<Detail, number> = { fast: 4e-3, balanced: 3e-3, fine: 2.
 const K_FINE = 2.9e-10, K_COARSE = 9.3e-10; // dry-bed permeability, m²; medium sits halfway on a log scale
 const SVG = 'http://www.w3.org/2000/svg';
 
+/** The recipe's intended shape: used for the chart's phase bands and the plan strip. */
+interface Plan { total: number; bloom: number; p1: number; p2: number; t1: number; t2: number; t3: number; end: number }
+function brewPlan(): Plan {
+  const total = state.ratio * state.dose;
+  const bloom = Math.min(total, 3 * state.dose);
+  const p1 = Math.max(0, total * 0.6 - bloom);
+  const p2 = Math.max(0, total * 0.4);
+  const t1 = 40, t2 = 75;
+  const t3 = t2 + p2 / Math.max(0.5, state.flow);
+  return { total, bloom, p1, p2, t1, t2, t3, end: t3 + 25 };
+}
+const fmtClock = (t: number): string => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
+const SPEEDS = [0.25, 0.5, 1, 2];
+const speedLabel = (v: number): string => v === 0.25 ? '¼×' : v === 0.5 ? '½×' : v + '×';
+
 // A circling pour: the recipe spirals out to this radius, and every turn takes this long.
 const CIRCLE = { radius: 14 * MM, period: 2 };
 const state: State = { model: '3d', pattern: 'circles', view: 'liquid', speed: 1, detail: 'balanced', flow: 6, height: 10, grind: 50, dose: 15, ratio: 15, temp: 93, running: true, mode: 'auto' };
@@ -67,6 +82,8 @@ const kettleY = () => scene.bedTop() + state.height * 10 * MM;
 const target = { x: scene.kettle.x, y: kettleY() };
 let hist: HistPoint[] = [];
 let lastStats: Stats | null = null;
+/** The previous brew's curve, drawn faintly for comparison. */
+let lastRun: { hist: HistPoint[] } | null = null;
 
 const permeability = () => K_FINE * Math.pow(K_COARSE / K_FINE, state.grind / 100);
 const grindName = () => ['Fine', 'Medium-fine', 'Medium', 'Medium-coarse', 'Coarse'][Math.min(4, Math.floor(state.grind / 20.01))];
@@ -84,10 +101,12 @@ function clearRun() {
   statsClock = 0;
   obsTime = 0;
   // Show empty axes straight away instead of a blank box.
-  requestAnimationFrame(() => chart.draw(auto ? auto.target() : 0));
+  requestAnimationFrame(() => chart.draw());
 }
 
 function startAuto() {
+  if (hist.length > 20) lastRun = { hist: hist.slice() };
+  updateLastRunKey();
   sim.reset();
   clearRun();
   auto = new AutoBrew(sim, { flow: state.flow, ratio: state.ratio, circle: state.pattern === 'circles' ? CIRCLE : null });
@@ -111,7 +130,7 @@ function resetIdle() {
 
 function setRunning(on: boolean): void {
   state.running = on;
-  $('pause').textContent = on ? 'Pause' : 'Resume';
+  $('pauseText').textContent = on ? 'Pause' : 'Resume';
   $('pause').setAttribute('aria-pressed', String(!on));
 }
 
@@ -123,6 +142,7 @@ function pointerToScene(e: PointerEvent): void {
 }
 stage.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
+  if ((e.target as Element).closest('.stage-ui')) return;
   stage.setPointerCapture(e.pointerId);
   if (state.mode !== 'manual') { state.mode = 'manual'; auto = null; target.x = sim.kx; target.y = sim.ky; }
   pointerToScene(e);
@@ -146,27 +166,29 @@ $('reset').addEventListener('click', resetIdle);
 
 function bindRange(id: string, key: RangeKey, fmt: () => string, onChange?: () => void): void {
   const el = $<HTMLInputElement>(id), out = $(id + 'Out');
-  const apply = () => { state[key] = +el.value; out.textContent = fmt(); if (onChange) onChange(); };
+  const paint = (): void => {
+    const min = +el.min, max = +el.max;
+    el.style.setProperty('--p', (((+el.value - min) / (max - min)) * 100).toFixed(1) + '%');
+  };
+  const apply = () => { state[key] = +el.value; out.textContent = fmt(); paint(); updateRecipe(); if (onChange) onChange(); };
   el.addEventListener('input', apply);
-  out.textContent = fmt();
+  out.textContent = fmt(); paint();
 }
 bindRange('flow', 'flow', () => state.flow.toFixed(1) + ' g/s', () => { if (auto) auto.flow = state.flow; else sim.flow = state.flow; });
 // Sideways the spout follows the pointer; its height is set here, for the recipe and for pouring by hand.
-bindRange('height', 'height', () => (state.height === 0 ? 'At the bed' : state.height + ' cm above the bed'), () => {
+bindRange('height', 'height', () => (state.height === 0 ? 'At the bed' : state.height + ' cm'), () => {
   target.y = kettleY();
   if (auto) auto.y = target.y;
 });
 bindRange('temp', 'temp', () => state.temp + ' °C', () => { sim.kettleTemp = state.temp; });
 bindRange('grind', 'grind', () => grindName(), () => sim.setPermeability(permeability()));
-const ratioText = () => `1 : ${state.ratio} · ${Math.round(state.ratio * state.dose)} g of water`;
 bindRange('dose', 'dose', () => state.dose + ' g', () => {
   scene.setDose(state.dose);
   sim.buildBed();
-  $('ratioOut').textContent = ratioText();
   if (state.mode === 'auto') startAuto(); else resetIdle();
 });
 // The recipe pours until it reaches the new total, so this can change mid-brew.
-bindRange('ratio', 'ratio', ratioText, () => { if (auto) auto.ratio = state.ratio; });
+bindRange('ratio', 'ratio', () => '1 : ' + state.ratio, () => { if (auto) auto.ratio = state.ratio; });
 
 function bindSegment(name: string, key: SegmentKey, onChange?: () => void): void {
   for (const el of document.querySelectorAll<HTMLInputElement>(`input[name="${name}"]`)) {
@@ -175,19 +197,39 @@ function bindSegment(name: string, key: SegmentKey, onChange?: () => void): void
   }
 }
 bindSegment('view', 'view', updateScaleLegend);
-bindSegment('speed', 'speed');
+$('playrate').addEventListener('click', () => {
+  const i = SPEEDS.indexOf(state.speed);
+  state.speed = SPEEDS[(i + 1) % SPEEDS.length];
+  $('playrate').textContent = speedLabel(state.speed);
+  $('playrate').setAttribute('aria-label', 'Playback speed: ' + speedLabel(state.speed));
+});
+const setupBtn = $('setupBtn'), setupBody = $('setupBody');
+setupBtn.addEventListener('click', () => {
+  const open = setupBtn.getAttribute('aria-expanded') !== 'true';
+  setupBtn.setAttribute('aria-expanded', String(open));
+  setupBody.hidden = !open;
+});
+for (const el of document.querySelectorAll<HTMLButtonElement>('[data-control]')) {
+  el.addEventListener('click', () => {
+    const input = document.getElementById(el.dataset.control || '') as HTMLInputElement | null;
+    if (!input) return;
+    input.focus({ preventScroll: false });
+    input.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  });
+}
 const rebuild = () => {
   const wasAuto = state.mode === 'auto';
   createSim();
   if (wasAuto) startAuto(); else resetIdle();
 };
-bindSegment('detail', 'detail', rebuild);
+bindSegment('detail', 'detail', () => { rebuild(); updateModelText(); });
 // What the grid settings and the note under the controls say depends on the model.
 function updateModelText() {
   const d3 = state.model === '3d', sizes = d3 ? DETAIL_3D : DETAIL;
   // Only the 3D model can tell one side of the dripper from the other.
   for (const el of document.querySelectorAll<HTMLInputElement>('input[name="pattern"]')) el.disabled = !d3;
   $('patternField').classList.toggle('off', !d3);
+  $('patternField').title = d3 ? '' : 'Only the 3D model can pour off centre';
   for (const el of document.querySelectorAll<HTMLInputElement>('input[name="detail"]')) {
     const label = el.nextElementSibling;
     if (label) label.textContent = sizes[el.value as Detail] * 1000 + ' mm';
@@ -195,6 +237,9 @@ function updateModelText() {
   $('modelNote').textContent = d3
     ? 'The whole dripper is solved in 3D, on coarser cells and slower than real time. The picture is a cut through its middle, and the coffee in the server is kept as one pool.'
     : 'The flow is assumed to be the same all the way round the dripper, so a pour held off centre lands on a circle.';
+  const tag = document.getElementById('modelTag');
+  if (tag) tag.textContent = d3 ? '3D' : '2D';
+  $('setupTag').textContent = `${d3 ? '3D' : '2D'} · ${sizes[state.detail] * 1000} mm`;
 }
 bindSegment('model', 'model', () => { updateModelText(); rebuild(); });
 bindSegment('pattern', 'pattern', () => { if (auto) auto.circle = state.pattern === 'circles' ? CIRCLE : null; });
@@ -220,56 +265,108 @@ const SERIES: { key: SeriesKey; name: string; css: string }[] = [
 ];
 const chart = (() => {
   const wrap = $('chart'), svg = need(wrap.querySelector('svg'), '#chart svg'), tip = need(wrap.querySelector<HTMLElement>('.tip'), '#chart .tip');
-  const mk = (tag: string, attrs: Record<string, string | number>, parent?: SVGElement): SVGElement => {
+  const mk = (tag: string, attrs: Record<string, string | number>, parent: Element = svg): SVGElement => {
     const el = document.createElementNS(SVG, tag);
     for (const k in attrs) el.setAttribute(k, String(attrs[k]));
-    (parent || svg).appendChild(el);
+    parent.appendChild(el);
     return el;
   };
-  const grid = mk('g', { class: 'grid' });
-  const lines = SERIES.map((s) => mk('polyline', { class: 'line', fill: 'none', style: `stroke: var(${s.css})` }));
+  const defs = mk('defs', {});
+  const grad = mk('linearGradient', { id: 'chartArea', x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
+  const stop0 = mk('stop', { offset: '0' }, grad);
+  stop0.style.setProperty('stop-color', 'var(--series-2)');
+  stop0.style.setProperty('stop-opacity', '0.16');
+  const stop1 = mk('stop', { offset: '1' }, grad);
+  stop1.style.setProperty('stop-color', 'var(--series-2)');
+  stop1.style.setProperty('stop-opacity', '0.01');
   const cross = mk('line', { class: 'cross', visibility: 'hidden' });
-  const dots = SERIES.map((s) => mk('circle', { class: 'dot', r: 4, style: `fill: var(${s.css})` }));
-  const M = { l: 30, r: 12, t: 10, b: 20 };
-  const H = 132;
-  let W = 300, xmax = 60, ymax = 60, hover = -1;
 
+  const M = { l: 38, r: 16, t: 26, b: 22 };
+  const H = 196;
+  let W = 320, xmax = 150, ymax = 300, hover = -1;
+
+  const X = (t: number): number => M.l + (t / xmax) * (W - M.l - M.r);
+  const Y = (g: number): number => H - M.b - (g / ymax) * (H - M.t - M.b);
   const niceStep = (max: number, n: number): number => {
     const raw = max / n, p = Math.pow(10, Math.floor(Math.log10(raw)));
     for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= raw) return m * p;
     return 10 * p;
   };
-  const X = (t: number): number => M.l + (t / xmax) * (W - M.l - M.r);
-  const Y = (g: number): number => H - M.b - (g / ymax) * (H - M.t - M.b);
+  const timeText = (t: number): string => `${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, '0')}`;
 
-  function draw(goal: number): void {
-    W = Math.max(200, wrap.clientWidth);
+  function clear(): void {
+    for (const child of Array.from(svg.children)) if (child !== defs && child !== cross) child.remove();
+  }
+
+  function draw(): void {
+    W = Math.max(240, wrap.clientWidth);
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-    const tEnd = hist.length ? hist[hist.length - 1].t : 0;
-    const xstep = tEnd <= 90 ? 15 : tEnd <= 240 ? 30 : 60;
-    xmax = Math.max(60, Math.ceil(tEnd / xstep) * xstep);
-    let top = Math.max(10, goal || 0);
-    for (const s of hist) if (s.poured > top) top = s.poured;
-    const ystep = niceStep(top * 1.02, 3);
-    ymax = Math.ceil(top * 1.02 / ystep) * ystep;
+    const last = hist[hist.length - 1];
+    const plan = brewPlan();
+    const autoRun = state.mode === 'auto';
+    let xTop = autoRun ? Math.max(plan.end + 10, (last ? last.t : 0) + 5) : (last ? last.t : 0) + 20;
+    if (lastRun && lastRun.hist.length) xTop = Math.max(xTop, lastRun.hist[lastRun.hist.length - 1].t);
+    xmax = Math.max(60, Math.ceil(xTop / 30) * 30);
+    let top = Math.max(60, autoRun ? plan.total : 0);
+    for (const h of hist) top = Math.max(top, h.poured);
+    if (lastRun) for (const h of lastRun.hist) top = Math.max(top, h.poured);
+    const step = niceStep(top * 1.05, 3);
+    ymax = Math.ceil(top * 1.05 / step) * step;
 
-    while (grid.firstChild) grid.removeChild(grid.firstChild);
-    for (let g = 0; g <= ymax + 1e-9; g += ystep) {
-      mk('line', { x1: M.l, x2: W - M.r, y1: Y(g), y2: Y(g), class: g === 0 ? 'axis' : 'rule' }, grid);
-      mk('text', { x: M.l - 6, y: Y(g) + 3.5, 'text-anchor': 'end', class: 'tick' }, grid).textContent = g + (g === ymax ? ' g' : '');
+    clear();
+
+    if (autoRun) {
+      const bands: [number, number, string][] = [[0, plan.t1, 'Bloom'], [plan.t1, plan.t2, 'Pour 1'], [plan.t2, plan.t3, 'Pour 2'], [plan.t3, xmax, 'Draw']];
+      bands.forEach(([a, b, name], i) => {
+        if (i % 2 === 0) mk('rect', { x: X(a), y: Y(ymax), width: Math.max(0, X(b) - X(a)), height: Y(0) - Y(ymax), class: 'band' });
+        mk('path', { d: `M${X(a).toFixed(1)} ${Y(ymax)}V${Y(0)}`, class: 'divider' });
+        const label = mk('text', { x: (X(a) + X(b)) / 2, y: Y(ymax) - 9, class: 'lbl', 'text-anchor': 'middle' });
+        label.textContent = name;
+      });
     }
-    for (let t = 0; t <= xmax + 1e-9; t += xstep) {
-      mk('text', { x: X(t), y: H - 5, 'text-anchor': t === 0 ? 'start' : t >= xmax ? 'end' : 'middle', class: 'tick' }, grid).textContent = t + (t >= xmax ? ' s' : '');
+
+    for (let g = 0; g <= ymax + 1e-9; g += step) {
+      mk('path', { d: `M${M.l} ${Y(g)}H${W - M.r}`, class: g === 0 ? 'axis' : 'grid' });
+      const label = mk('text', { x: M.l - 8, y: Y(g) + 3.2, class: 'tick', 'text-anchor': 'end' });
+      label.textContent = String(g) + (g === ymax ? ' g' : '');
     }
-    SERIES.forEach((s, i) => {
-      let pts = '';
-      for (const h of hist) pts += X(h.t).toFixed(1) + ',' + Y(h[s.key]).toFixed(1) + ' ';
-      lines[i].setAttribute('points', pts);
-      const last = hist[hist.length - 1];
-      dots[i].setAttribute('visibility', last ? 'visible' : 'hidden');
-      if (last) { dots[i].setAttribute('cx', String(X(last.t))); dots[i].setAttribute('cy', String(Y(last[s.key]))); }
-    });
-    if (hover >= 0) showTip(Math.min(hover, hist.length - 1));
+    for (let t = 0; t <= xmax + 1e-9; t += 30) {
+      const label = mk('text', { x: X(t), y: H - 5, class: 'tick', 'text-anchor': t === 0 ? 'start' : t >= xmax ? 'end' : 'middle' });
+      label.textContent = timeText(t);
+    }
+
+    if (autoRun) {
+      mk('path', { d: `M${M.l} ${Y(plan.total)}H${W - M.r}`, class: 'target' });
+      const label = mk('text', { x: M.l + 5, y: Y(plan.total) - 6, class: 'note', 'text-anchor': 'start' });
+      label.textContent = `target ${Math.round(plan.total)} g`;
+    }
+
+    if (lastRun && lastRun.hist.length > 1) {
+      let d = '';
+      for (const h of lastRun.hist) d += `${d ? 'L' : 'M'}${X(h.t).toFixed(1)} ${Y(h.poured).toFixed(1)}`;
+      mk('path', { d, class: 'ghost' });
+    }
+
+    if (last && hist.length > 1) {
+      let d = `M${X(hist[0].t).toFixed(1)} ${Y(0)}`;
+      for (const h of hist) d += `L${X(h.t).toFixed(1)} ${Y(h.inServer).toFixed(1)}`;
+      d += `L${X(last.t).toFixed(1)} ${Y(0)} Z`;
+      mk('path', { d, fill: 'url(#chartArea)' });
+    }
+
+    for (const s of [...SERIES].reverse()) {
+      let d = '';
+      for (const h of hist) d += `${d ? 'L' : 'M'}${X(h.t).toFixed(1)} ${Y(h[s.key]).toFixed(1)}`;
+      if (d) mk('path', { d, class: 'line', style: `stroke: var(${s.css})` });
+    }
+
+    if (last) {
+      mk('path', { d: `M${X(last.t).toFixed(1)} ${Y(ymax)}V${Y(0)}`, class: 'cursor' });
+      for (const s of SERIES) mk('circle', { cx: X(last.t), cy: Y(last[s.key]), r: 4, class: 'dot', style: `fill: var(${s.css})` });
+    }
+
+    svg.appendChild(cross);
+    if (hover >= 0 && hist.length) showTip(Math.min(hover, hist.length - 1));
   }
 
   function showTip(i: number): void {
@@ -316,15 +413,21 @@ const chart = (() => {
 })();
 
 // Legend doubles as the live readout; names come first, values carry the weight.
+const legend = $('legend');
 const legendVals = SERIES.map((s) => {
   const li = document.createElement('li');
   const key = document.createElement('i'); key.style.background = `var(${s.css})`;
   const name = document.createElement('span'); name.textContent = s.name;
   const val = document.createElement('b'); val.textContent = '0.0 g';
   li.append(key, name, val);
-  $('legend').appendChild(li);
+  legend.appendChild(li);
   return val;
 });
+const lastKey = document.createElement('li');
+lastKey.className = 'lastrun'; lastKey.hidden = true;
+lastKey.append(document.createElement('i'), Object.assign(document.createElement('span'), { textContent: 'Last run' }));
+legend.appendChild(lastKey);
+function updateLastRunKey(): void { lastKey.hidden = !lastRun; }
 
 function updateTable() {
   const body = $('tableBody');
@@ -342,10 +445,66 @@ function updateTable() {
 }
 $('tableWrap').addEventListener('toggle', updateTable);
 
+// ---- Recipe strip, plan and phase bar -------------------------------------
+function updateRecipe(): void {
+  $('recipeDose').innerHTML = state.dose.toFixed(1) + '<em>g</em>';
+  $('recipeRatio').textContent = '1:' + state.ratio;
+  $('recipeWater').innerHTML = Math.round(state.ratio * state.dose) + '<em>g</em>';
+  $('recipeTemp').innerHTML = state.temp + '<em>°C</em>';
+  renderPlan();
+}
+
+function renderPlan(): void {
+  const p = brewPlan();
+  const steps: [number, number, string][] = [[p.bloom, p.t1, 'Bloom'], [p.p1, p.t2 - p.t1, 'Pour 1'], [p.p2, p.t3 - p.t2, 'Pour 2']];
+  const box = $('planSteps');
+  box.textContent = '';
+  steps.forEach(([g, t, name], i) => {
+    const div = document.createElement('div');
+    div.dataset.step = String(i);
+    const b = document.createElement('b'); b.textContent = Math.round(g) + ' g';
+    const span = document.createElement('span'); span.textContent = `${name} · ${fmtClock(t)}`;
+    div.append(b, span);
+    box.append(div);
+  });
+  highlightPlan();
+}
+
+function highlightPlan(): void {
+  const active = !auto || auto.done ? -1 : auto.phase <= 1 ? 0 : auto.phase <= 3 ? 1 : 2;
+  for (const el of document.querySelectorAll<HTMLElement>('#planSteps > div')) {
+    el.classList.toggle('on', Number(el.dataset.step) === active);
+  }
+}
+
+function renderPhaseBar(now: number): void {
+  const bar = $('phaseBar');
+  bar.textContent = '';
+  if (!auto) return;
+  const p = brewPlan();
+  const spans = [p.t1, p.t2 - p.t1, p.t3 - p.t2, Math.max(12, p.end - p.t3)];
+  const total = spans.reduce((a, b) => a + b, 0);
+  let start = 0;
+  for (const d of spans) {
+    const i = document.createElement('i');
+    i.style.flex = String(d / total);
+    if (now >= start + d) i.className = 'done';
+    else if (now >= start) i.className = 'now';
+    bar.append(i);
+    start += d;
+  }
+}
+
+function setPlanNote(phase: string, t: number): void {
+  const el = $('planNote');
+  el.textContent = '';
+  const dot = document.createElement('i');
+  el.append(dot, document.createTextNode(`${fmtClock(t)} · ${phase}`));
+}
+
 // ---- Readouts --------------------------------------------------------------
 // Free water in the dripper: what is not sitting in the pores of the bed.
 const standing = (s: Stats): number => Math.max(0, s.inDripper - s.inBed);
-const fmtClock = (t: number): string => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
 function updateReadouts(perf: { steps: number; ratio: number }): void {
   const s = lastStats;
   if (!s) return;
@@ -357,19 +516,22 @@ function updateReadouts(perf: { steps: number; ratio: number }): void {
   else if (s.poured === 0) phase = 'Ready';
   else if (standing(s) > 0.3) phase = 'Draw down';
   $('phase').textContent = phase;
+  renderPhaseBar(s.time);
+  setPlanNote(phase, s.time);
+  highlightPlan();
 
   legendVals[0].textContent = s.poured.toFixed(1) + ' g';
   legendVals[1].textContent = s.inServer.toFixed(1) + ' g';
   legendVals[2].textContent = standing(s).toFixed(1) + ' g';
 
   $('sRatio').textContent = s.poured > 0.5 ? '1 : ' + (s.poured / s.dose).toFixed(1) : '–';
-  $('sHeld').textContent = s.held.toFixed(1) + ' g';
+  $('sHeld').textContent = s.held.toFixed(1);
   // How much harder the bottom of the bed has become to flow through.
-  $('sClog').textContent = s.poured > 0.5 ? '+' + Math.round((s.clog - 1) * 100) + ' %' : '–';
+  $('sClog').textContent = s.poured > 0.5 ? '+' + Math.round((s.clog - 1) * 100) : '–';
   const cup = s.inServer > 1;
-  $('sTds').textContent = cup ? (s.tds * 100).toFixed(2) + ' %' : '–';
-  $('sEy').textContent = cup ? (s.ey * 100).toFixed(1) + ' %' : '–';
-  const deg = (t: number): string => Number.isFinite(t) ? t.toFixed(0) + ' °C' : '–';
+  $('sTds').textContent = cup ? (s.tds * 100).toFixed(2) : '–';
+  $('sEy').textContent = cup ? (s.ey * 100).toFixed(1) : '–';
+  const deg = (t: number): string => Number.isFinite(t) ? t.toFixed(0) : '–';
   $('sBrewT').textContent = s.inDripper > 1 ? deg(s.brewTemp) : '–';
   $('sBedT').textContent = deg(s.bedTemp);
   $('sCupT').textContent = cup ? deg(s.cupTemp) : '–';
@@ -380,7 +542,7 @@ function updateReadouts(perf: { steps: number; ratio: number }): void {
     for (let i = hist.length - 1; i >= 0; i--) if (b.t - hist[i].t >= 1.5) { a = hist[i]; break; }
     if (b.t > a.t) rate = (b.inServer - a.inServer) / (b.t - a.t);
   }
-  $('sDrip').textContent = Math.max(0, rate).toFixed(1) + ' g/s';
+  $('sDrip').textContent = Math.max(0, rate).toFixed(1);
   $('perf').textContent = `${s.particles.toLocaleString('en-US')} particle${s.particles === 1 ? '' : 's'} on a ${sim.nx} × ${sim.ny}${is3D(sim) ? ' × ' + sim.nz : ''} grid · ${perf.steps} steps/frame · ${perf.ratio.toFixed(2)}× real time${is3D(sim) && sim.K ? ' · WebAssembly' : ''}`;
 }
 
@@ -443,14 +605,17 @@ function frame(now: number): void {
   }
   if (chartClock > 300) {
     chartClock = 0;
-    chart.draw(auto ? auto.target() : 0);
+    chart.draw();
     updateTable();
   }
 }
 
 createSim();
 updateScaleLegend();
+updateModelText();
+updateRecipe();
 startAuto();
+updateLastRunKey();
 if (/[?&]idle\b/.test(location.search)) resetIdle();
 // Where the browser compiles the WebAssembly loops only in the background, the first 3D
 // run starts in JavaScript and is restarted on them as soon as they are ready.

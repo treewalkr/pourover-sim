@@ -273,16 +273,26 @@ class Renderer {
   _drawBackground(): void {
     const ctx = this.bgx, { pw, ph, scene } = this;
     this._pixels(ctx);
-    const g = ctx.createRadialGradient(pw * 0.5, ph * 0.42, ph * 0.1, pw * 0.5, ph * 0.5, ph * 0.75);
-    g.addColorStop(0, '#fbf7f0'); g.addColorStop(1, '#efe7da');
+    // One warm key light, high and to the left; the paper falls away towards the bench.
+    const g = ctx.createRadialGradient(pw * 0.3, ph * 0.08, ph * 0.04, pw * 0.5, ph * 0.52, ph * 0.9);
+    g.addColorStop(0, '#fdfaf4'); g.addColorStop(0.52, '#f7f0e3'); g.addColorStop(1, '#efe5d3');
     ctx.fillStyle = g; ctx.fillRect(0, 0, pw, ph);
     this._metres(ctx);
-    // Table
-    ctx.fillStyle = '#d9cab2'; ctx.fillRect(0, 0, scene.width, scene.tableY);
-    ctx.fillStyle = '#bfae92'; ctx.fillRect(0, scene.tableY - 0.6 * MM, scene.width, 0.6 * MM);
-    // Soft tint inside the server so the glass reads as a volume
     const sv = scene.server;
-    ctx.fillStyle = 'rgba(150, 190, 205, 0.10)';
+    // Contact shadow on the bench, and the pale tint that makes the empty server a volume.
+    ctx.save();
+    ctx.translate((sv.x0 + sv.x1) / 2, scene.tableY);
+    ctx.scale(1, 0.16);
+    const sh = ctx.createRadialGradient(0, 0, 0, 0, 0, 52 * MM);
+    sh.addColorStop(0, 'rgba(74, 52, 24, 0.20)'); sh.addColorStop(0.55, 'rgba(74, 52, 24, 0.07)'); sh.addColorStop(1, 'rgba(74, 52, 24, 0)');
+    ctx.fillStyle = sh; ctx.beginPath(); ctx.arc(0, 0, 52 * MM, 0, 6.2832); ctx.fill();
+    ctx.restore();
+    // Table
+    ctx.fillStyle = '#e7dbc5'; ctx.fillRect(0, 0, scene.width, scene.tableY);
+    ctx.fillStyle = '#d3c2a6'; ctx.fillRect(0, scene.tableY - 0.5 * MM, scene.width, 0.5 * MM);
+    ctx.fillStyle = 'rgba(255, 253, 247, 0.55)'; ctx.fillRect(0, scene.tableY - 0.85 * MM, scene.width, 0.35 * MM);
+    // Soft tint inside the server so the glass reads as a volume
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
     ctx.fillRect(sv.x0, sv.floor, sv.x1 - sv.x0, sv.rim - sv.floor);
   }
 
@@ -302,10 +312,22 @@ class Renderer {
     this._pixels(ctx); ctx.clearRect(0, 0, this.pw, this.ph);
     this._metres(ctx);
 
-    // Server glass
-    this._capsules(ctx, 'glass', 0.5 * MM, '#7e9aa6');
-    this._capsules(ctx, 'glass', 0, '#d6e6eb');
-    this._capsules(ctx, 'glass', -2.1 * MM, 'rgba(255,255,255,0.75)');
+    // Server glass: one quiet edge with a highlight inside it.
+    this._capsules(ctx, 'glass', -1.0 * MM, 'rgba(118, 143, 153, 0.72)');
+    this._capsules(ctx, 'glass', -2.5 * MM, 'rgba(255, 255, 255, 0.9)');
+    // The open rim, edge on.
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(150, 170, 178, 0.36)'; ctx.lineWidth = 0.55 * MM;
+    ctx.beginPath(); ctx.moveTo(sv.x0 - 1.5 * MM, sv.rim); ctx.lineTo(sv.x1 + 1.5 * MM, sv.rim); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)'; ctx.lineWidth = 0.2 * MM;
+    ctx.beginPath(); ctx.moveTo(sv.x0 - 1.5 * MM, sv.rim + 0.35 * MM); ctx.lineTo(sv.x1 + 1.5 * MM, sv.rim + 0.35 * MM); ctx.stroke();
+
+    // A quiet reflection down the inside of the server, so the empty box has depth.
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)'; ctx.lineWidth = 0.4 * MM;
+    ctx.beginPath(); ctx.moveTo(sv.x0 + 4 * MM, sv.floor + 7 * MM); ctx.lineTo(sv.x0 + 4 * MM, sv.rim - 10 * MM); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)'; ctx.lineWidth = 0.3 * MM;
+    ctx.beginPath(); ctx.moveTo(sv.x1 - 4 * MM, sv.floor + 12 * MM); ctx.lineTo(sv.x1 - 4 * MM, sv.rim - 14 * MM); ctx.stroke();
 
     // Paper filter: lines just inside the cone, standing a little proud of the rim.
     const tan = cone.tan, top = cone.yTop + 7 * MM, tip = cone.yOut - 0.8 * MM, inset = 0.45 * MM;
@@ -317,12 +339,20 @@ class Renderer {
       ctx.lineTo(cone.cx + rAt(tip), tip); ctx.lineTo(cone.cx + rAt(top), top);
       ctx.stroke();
     };
-    paper(1.35 * MM, 'rgba(96, 78, 58, 0.55)');
-    paper(0.85 * MM, '#fffaf0');
+    paper(1.5 * MM, 'rgba(110, 88, 64, 0.30)');
+    paper(0.95 * MM, 'rgba(255, 252, 244, 0.95)');
+    // The far rim of the paper, seen as a shallow arc.
+    ctx.lineWidth = 0.7 * MM; ctx.strokeStyle = 'rgba(255, 252, 244, 0.9)';
+    ctx.beginPath(); ctx.moveTo(cone.cx - rAt(top), top); ctx.quadraticCurveTo(cone.cx, top + 1.1 * MM, cone.cx + rAt(top), top); ctx.stroke();
 
-    // Dripper
-    this._capsules(ctx, 'dripper', 0, '#33302d');
-    this._capsules(ctx, 'dripper', -2.6 * MM, 'rgba(255,255,255,0.13)');
+    // Dripper glass: a thin dark outline around a clear wall, not a dark stick.
+    this._capsules(ctx, 'dripper', -1.5 * MM, 'rgba(118, 143, 153, 0.66)');
+    this._capsules(ctx, 'dripper', -3.0 * MM, 'rgba(255, 255, 255, 0.8)');
+    // The lip of the cone.
+    ctx.strokeStyle = 'rgba(150, 168, 175, 0.34)'; ctx.lineWidth = 0.55 * MM;
+    ctx.beginPath(); ctx.moveTo(cone.cx - cone.rTop, cone.yTop); ctx.lineTo(cone.cx + cone.rTop, cone.yTop); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)'; ctx.lineWidth = 0.2 * MM;
+    ctx.beginPath(); ctx.moveTo(cone.cx - cone.rTop, cone.yTop + 0.4 * MM); ctx.lineTo(cone.cx + cone.rTop, cone.yTop + 0.4 * MM); ctx.stroke();
 
     // Graduations beside the server: grams of water in a round server of this width.
     const rad = (sv.x1 - sv.x0) / 2;
@@ -336,10 +366,15 @@ class Renderer {
       if (major) labels.push([gm, y]);
     }
     this._pixels(ctx);
-    ctx.fillStyle = 'rgba(70, 60, 50, 0.85)';
-    ctx.font = `${Math.max(8, Math.round(3.6 * MM * this.S))}px ui-sans-serif, system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(126, 114, 96, 0.95)';
+    ctx.font = `${Math.max(8, Math.round(3.4 * MM * this.S))}px "JetBrains Mono", ui-monospace, "SF Mono", monospace`;
     ctx.textBaseline = 'middle'; ctx.textAlign = 'right';
-    for (const [gm, y] of labels) ctx.fillText(gm + ' g', (gx - 6 * MM) * this.S, this.ph - y * this.S);
+    for (const [gm, y] of labels) ctx.fillText(String(gm), (gx - 6 * MM) * this.S, this.ph - y * this.S);
+    if (labels.length) {
+      const lastY = labels[labels.length - 1][1];
+      ctx.fillStyle = 'rgba(160, 146, 124, 0.9)';
+      ctx.fillText('g', (gx - 6 * MM) * this.S, this.ph - (lastY + 2.8 * MM) * this.S);
+    }
     ctx.textAlign = 'left';
   }
 
@@ -430,6 +465,28 @@ class Renderer {
     ctx.fillRect(0, 0, this.pw, this.ph);
     ctx.restore();
     ctx.globalAlpha = 1;
+  }
+
+  /** A still line under the falling water, so the stream reads as one thread rather than beads. */
+  _drawStream(ctx: CanvasRenderingContext2D, sim: AnySim): void {
+    if (!sim.pouring || sim.flow <= 0) return;
+    if (sim.ky > this.scene.height - 0.5 * MM) return;
+    // Stop at the bed the solver actually has, which the swelling lifts above its dry height.
+    const floor = is3D(sim) ? sim.oy + (sim.jBedTop + 1) * sim.h : (sim.jBedTop + 1) * sim.h;
+    if (sim.ky <= floor) return;
+    this._metres(ctx);
+    ctx.save();
+    ctx.lineCap = 'butt';
+    const grad = ctx.createLinearGradient(sim.kx, sim.ky, sim.kx, floor);
+    grad.addColorStop(0, 'rgba(146, 198, 232, 0.62)');
+    grad.addColorStop(1, 'rgba(214, 236, 250, 0.5)');
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 2.4 * MM;
+    ctx.beginPath(); ctx.moveTo(sim.kx, sim.ky); ctx.lineTo(sim.kx, floor); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+    ctx.lineWidth = 0.8 * MM;
+    ctx.beginPath(); ctx.moveTo(sim.kx - 0.6 * MM, sim.ky); ctx.lineTo(sim.kx - 0.6 * MM, floor); ctx.stroke();
+    ctx.restore();
   }
 
   /** Grounds the water has lifted off the bed and is carrying, as specks. */
@@ -546,9 +603,9 @@ class Renderer {
       if (reach > 0) ctx.lineTo(0, -reach);
     };
     ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
-    neck(); ctx.lineWidth = 7.2 * m; ctx.strokeStyle = '#59626a'; ctx.stroke();
-    neck(); ctx.lineWidth = 6.2 * m; ctx.strokeStyle = '#aeb7be'; ctx.stroke();
-    neck(); ctx.lineWidth = 1.5 * m; ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.stroke();
+    neck(); ctx.lineWidth = 6.3 * m; ctx.strokeStyle = '#171411'; ctx.stroke();
+    neck(); ctx.lineWidth = 5.1 * m; ctx.strokeStyle = '#302b25'; ctx.stroke();
+    neck(); ctx.lineWidth = 0.9 * m; ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.stroke();
     // Body (mostly off the right edge)
     const bx = 58 * m, by = -24 * m, bw = 90 * m, bh = 64 * m, r = 9 * m;
     const body = (): void => {
@@ -558,11 +615,13 @@ class Renderer {
       ctx.quadraticCurveTo(bx + 4 * m, by + bh, bx + 3 * m, by + bh - r);
       ctx.lineTo(bx, by + r); ctx.quadraticCurveTo(bx, by, bx + r, by); ctx.closePath();
     };
-    const grad = ctx.createLinearGradient(bx, 0, bx + 40 * m, 0);
-    grad.addColorStop(0, '#8e989f'); grad.addColorStop(0.35, '#c3cbd1'); grad.addColorStop(1, '#9aa4ab');
+    const grad = ctx.createLinearGradient(bx, 0, bx + 46 * m, 0);
+    grad.addColorStop(0, '#4a443c'); grad.addColorStop(0.22, '#2e2a24'); grad.addColorStop(0.58, '#1c1916'); grad.addColorStop(0.86, '#302b25'); grad.addColorStop(1, '#4c453b');
     body(); ctx.fillStyle = grad; ctx.fill();
-    ctx.lineWidth = 0.5 * m; ctx.strokeStyle = '#59626a'; ctx.stroke();
-    ctx.fillStyle = '#59626a'; ctx.fillRect(bx + 5 * m, by + bh, bw, 2.2 * m);
+    ctx.lineWidth = 0.4 * m; ctx.strokeStyle = '#0f0d0b'; ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fillRect(bx + 6 * m, by + 4 * m, 1.2 * m, bh - 8 * m);
+    ctx.fillStyle = '#a87844'; ctx.fillRect(bx + 4 * m, by + bh, bw, 1.3 * m);
+    ctx.fillStyle = 'rgba(240, 217, 184, 0.35)'; ctx.fillRect(bx + 4 * m, by + bh + 1.3 * m, bw, 0.35 * m);
     ctx.restore();
   }
 
@@ -598,6 +657,7 @@ class Renderer {
     this._pixels(ctx); ctx.clearRect(0, 0, this.pw, this.ph);
     if (is3D(sim)) this._drawBed3D(ctx, sim, view === 'liquid' ? 1 : 0.2); else this._drawBed(ctx, sim, view === 'liquid' ? 1 : 0.2);
     if (view === 'liquid') { if (is3D(sim)) this._drawGrounds3D(ctx, sim); else this._drawGrounds(ctx, sim); }
+    if (view === 'liquid') this._drawStream(ctx, sim);
     this._pixels(ctx); ctx.drawImage(this.staticFg, 0, 0);
     if (is3D(sim)) this._drawTopView(ctx, sim);
     this._drawKettle(ctx, sim.kx, sim.ky, sim.spoutAngle);
@@ -667,8 +727,20 @@ class Renderer {
       if (y1 > y0) ctx.fillRect(x - w / 2, y0, w, y1 - y0);
     }
 
-    // The inset: a disc as wide as the pool gets, under the clock.
-    const Rv = 0.046, rad = 16 * MM * S, cx = 20 * MM * S, cy = 59 * MM * S, k = rad / Rv;
+    // The inset: the pool from above, in a small card under the clock.
+    const Rv = 0.046, rad = 15 * MM * S, cx = 23 * MM * S, cy = 72 * MM * S, k = rad / Rv;
+    const pad = 5 * MM * S, cw = rad * 2 + pad * 2, ch = cw, x0 = cx - cw / 2, y0 = cy - ch / 2;
+    ctx.save();
+    ctx.shadowColor = 'rgba(60, 40, 20, 0.16)'; ctx.shadowBlur = 10 * MM * S; ctx.shadowOffsetY = 3 * MM * S;
+    ctx.beginPath(); ctx.roundRect(x0, y0, cw, ch, 4 * MM * S);
+    ctx.fillStyle = '#fffdf8'; ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.lineWidth = Math.max(1, 0.22 * MM * S); ctx.strokeStyle = 'rgba(60, 40, 20, 0.10)'; ctx.stroke();
+    ctx.fillStyle = 'rgba(126, 114, 96, 0.95)';
+    ctx.font = `${Math.max(7, Math.round(2.6 * MM * S))}px ui-sans-serif, system-ui, sans-serif`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText('FROM ABOVE', x0 + 1.5 * MM * S, y0 - 2 * MM * S);
+
     ctx.save();
     ctx.beginPath(); ctx.arc(cx, cy, rad, 0, 2 * Math.PI);
     ctx.fillStyle = '#faf6ee'; ctx.fill();
@@ -677,7 +749,7 @@ class Renderer {
     ctx.drawImage(topImg, cx - sim.xoff * k, cy - sim.zoff * k, nx * h * k, nz * h * k);
     // The cut the main picture is made along.
     ctx.setLineDash([3 * MM * S * 0.5, 2 * MM * S * 0.5]);
-    ctx.lineWidth = Math.max(1, 0.3 * MM * S); ctx.strokeStyle = 'rgba(40, 30, 22, 0.55)';
+    ctx.lineWidth = Math.max(1, 0.3 * MM * S); ctx.strokeStyle = 'rgba(40, 30, 22, 0.45)';
     ctx.beginPath(); ctx.moveTo(cx - rad, cy); ctx.lineTo(cx + rad, cy); ctx.stroke();
     ctx.setLineDash([]);
     if (sim.pouring && sim.flow > 0) {
@@ -686,16 +758,13 @@ class Renderer {
       ctx.lineWidth = Math.max(1, 0.35 * MM * S); ctx.strokeStyle = '#fff'; ctx.stroke();
     }
     ctx.restore();
-    ctx.lineWidth = Math.max(1, 0.4 * MM * S); ctx.strokeStyle = 'rgba(60, 40, 20, 0.35)'; ctx.stroke();
-    const size = Math.max(8, Math.round(3.6 * MM * S));
-    ctx.font = `${size}px ui-sans-serif, system-ui, sans-serif`;
-    ctx.fillStyle = 'rgba(70, 60, 50, 0.85)'; ctx.textBaseline = 'bottom'; ctx.textAlign = 'center';
-    ctx.fillText('From above', cx, cy - rad - 1.5 * MM * S);
+    ctx.beginPath(); ctx.arc(cx, cy, rad, 0, 2 * Math.PI);
+    ctx.lineWidth = Math.max(1, 0.35 * MM * S); ctx.strokeStyle = 'rgba(60, 40, 20, 0.22)'; ctx.stroke();
     ctx.restore();
   }
 
   _drawLiquidGL(gl: WebGL2RenderingContext, sim: AnySim, view: ViewName): void {
-    const n = is3D(sim) ? this._fillBuffer3D(sim) : this._fillBuffer(sim);
+    const n = is3D(sim) ? this._fillBuffer3D(sim) : this._fillBuffer(sim, view === 'liquid');
     // The 3D solver's cells are coarse; its picture is drawn with splats half a cell across.
     const hr = is3D(sim) ? 0.5 * sim.h : sim.h;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
@@ -771,7 +840,7 @@ class Renderer {
    * cross-section. The stream from the spout is the exception: it is drawn
    * once, where the kettle is. Returns the vertex count.
    */
-  _fillBuffer(sim: Sim): number {
+  _fillBuffer(sim: Sim, skipStream: boolean): number {
     const { px, py, pvx, pvy, pc, pm, pg, pT, pe, pjx, x0, xoff, h, ipor, ih, nx } = sim;
     const np = sim.n;
     if (this.buf.length < np * 12) this.buf = new Float32Array(Math.ceil(np * 1.5) * 12);
@@ -785,6 +854,8 @@ class Renderer {
       const ip = ipor[((px[p] * ih) | 0) + ((py[p] * ih) | 0) * nx];
       const speed = Math.sqrt(vx * vx + vy * vy) * ip, temp = pT[p] * 0.01;
       if (pe[p] > 0) {
+        // In the section the liquid pass draws the stream as one thread; the other views keep the particles.
+        if (skipStream) continue;
         b[o] = x0 + pjx[p]; b[o + 1] = py[p]; b[o + 2] = pc[p]; b[o + 3] = speed; b[o + 4] = Math.min(4.5, pm[p] * kStream); b[o + 5] = temp;
         o += 6;
         continue;
@@ -851,7 +922,7 @@ class Renderer {
     if (!ctx) return;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.pw, this.ph);
-    const n = is3D(sim) ? this._fillBuffer3D(sim) : this._fillBuffer(sim), b = this.buf;
+    const n = is3D(sim) ? this._fillBuffer3D(sim) : this._fillBuffer(sim, false), b = this.buf;
     const r0 = Math.max(1.5, 0.42 * (is3D(sim) ? 0.5 * sim.h : sim.h) * S);
     for (let v = 0, o = 0; v < n; v++, o += 6) {
       const t = 1 - Math.exp(-b[o + 2] / 0.010);
