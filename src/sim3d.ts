@@ -71,6 +71,8 @@ export interface Sim3DOptions {
   erosion?: number; erodeSpeed?: number; loadMax?: number; groundsSettle?: number;
   cSat?: number; kEx?: number; kSurf?: number;
   kettleTemp?: number; ambient?: number; hAir?: number; hWall?: number; hOut?: number; extractEa?: number;
+  /** Days since roasting, CO₂ of a fresh roast (kg/kg) and s for wet grounds to give it off (see sim.ts). */
+  roastDays?: number; co2Fresh?: number; gasTau?: number;
   dripperC?: number; serverC?: number; flow?: number;
   /** Use the WebAssembly loops when they are available (default true). */
   kernels?: boolean;
@@ -85,6 +87,8 @@ export interface Stats3D {
   inDripper: number; inBed: number; inServer: number; absorbed: number; held: number; spilled: number;
   fines: { start: number; loose: number; moving: number; atPaper: number; lost: number };
   clog: number;
+  /** CO₂ in mg, in the grounds at the start and now; bubbles in the pores in mL. */
+  co2: { start: number; left: number; bubbles: number };
   grounds: { bed: number; afloat: number; lost: number };
   tds: number; dripperTds: number; ey: number;
   brewTemp: number; cupTemp: number; bedTemp: number; dripperTemp: number; serverTemp: number;
@@ -258,6 +262,12 @@ class Sim3D<S extends Scene3D = Scene3D> {
   declare tauBed: number;
   declare kMixT: number;
   declare extractEa: number;
+  declare roastDays: number;
+  declare co2Fresh: number;
+  declare co2Age: number;
+  declare gasTau: number;
+  declare gasEscape: number;
+  declare bubbleMax: number;
   declare bodies: Body[];
   declare kx: number;
   declare kz: number;
@@ -328,6 +338,9 @@ class Sim3D<S extends Scene3D = Scene3D> {
   declare ipor: Float32Array;
   declare satNorm: Float32Array;
   declare tip: Uint8Array;
+  declare gas: Float64Array;
+  declare bub: Float32Array;
+  declare gasStart: number;
   declare bedList: Int32Array;
   declare nBed: number;
   declare bufG: Float64Array;
@@ -483,6 +496,13 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.tauBed = 0.3;
     this.kMixT = 0.1;
     this.extractEa = opt.extractEa ?? 25000;
+    // Bloom gas (see sim.ts).
+    this.roastDays = opt.roastDays ?? 14;
+    this.co2Fresh = opt.co2Fresh ?? 0.005;
+    this.co2Age = 14;
+    this.gasTau = opt.gasTau ?? 12;
+    this.gasEscape = 0.4;
+    this.bubbleMax = 0.5;
     this.bodies = [
       { name: 'dripper', C: opt.dripperC ?? 150, area: 0.021, T: this.ambient },
       { name: 'server', C: opt.serverC ?? 250, area: 0.029, T: this.ambient },
@@ -552,6 +572,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.por = f32().fill(1); this.ipor = f32().fill(1);
     this.satNorm = f32();
     this.tip = u8();
+    this.gas = f64(); this.bub = f32();      // CO₂ still in the grounds (kg), and the pore share its bubbles take
     this.bedList = new Int32Array(N); this.nBed = 0;
     this.bufG = f64(); this.bufA = f64(); this.bufS = f64(); this.bufH = f64(); this.bufM = f64();
     this.bufList = new Int32Array(N);
@@ -782,6 +803,10 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.soaked.fill(0);
     for (let c = 0; c < this.N; c++) this.sol[c] = this.maxYield * this.bedMass0[c];
     this.fines.set(this.fines0);
+    const co2 = this.co2PerKg();
+    this.gasStart = 0;
+    for (let c = 0; c < this.N; c++) { this.gas[c] = co2 * this.bedMass0[c]; this.gasStart += this.gas[c]; }
+    this.bub.fill(0);
     this.bedT.fill(this.ambient);
     this.theta.fill(0); this.bedCell.fill(0); this.wet.fill(0);
     this.por.fill(1); this.ipor.fill(1); this.visc.fill(0); this.slow.fill(1);
@@ -792,6 +817,9 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.groundsLost = 0;
     this.bedState(0);
   }
+
+  /** kg of CO₂ each kg of grounds gives off, for the roast age. */
+  co2PerKg(): number { return this.co2Fresh * Math.exp(-this.roastDays / this.co2Age); }
 
   setPermeability(K: number): void {
     this.perm = K;
@@ -1091,7 +1119,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
 
   /** Where the bed is this step, how open each of its cells is and how hard it is to flow through. */
   bedState(dt = 0): void {
-    const { nx, ny, nz, sy, sz, bedList, bedMass, gMax, soaked, bedT, theta, bedCell, visc, por, ipor, wet, tip, slow, dens, satNorm } = this;
+    const { nx, ny, nz, sy, sz, bedList, bedMass, gMax, soaked, bedT, theta, bedCell, visc, por, ipor, wet, tip, slow, dens, satNorm, bub } = this;
     if (dt > 0 && this.g > 0) this.settleBed(dt);
     for (let n = 0; n < this.nBed; n++) {
       const c = bedList[n];
@@ -1100,6 +1128,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
     const ref = 1 / waterViscosity(this.refTemp);
     const phi0 = this.porosity, s0 = 1 - phi0, swell = this.swell, ar = this.absorbRatio;
     const clog = this.clogFactor();
+    const gasK = dt / this.gasTau, arrK = this.extractEa / 8.314, arrRef = 1 / (this.refTemp + 273.15);
+    const vBed = 1 / this.bulkDensity, bMax = this.bubbleMax, fEscape = Math.exp(-this.gasEscape * dt);
     let nBed = 0, top = this.jLow;
     const jTop = Math.min(ny - 2, this.jBedTop);
     for (let k = 1; k < nz - 1; k++) {
@@ -1114,7 +1144,9 @@ class Sim3D<S extends Scene3D = Scene3D> {
           const s = s0 * (1 + swell * w) * t1, phi = 1 - s;
           theta[c] = th; wet[c] = w; por[c] = phi; ipor[c] = 1 / phi;
           const a = phi0 / phi, b = s / s0;
-          visc[c] = waterViscosity(bedT[c]) * ref * a * a * a * b * b * (tip[c] ? clog : 1);
+          const sg = dt > 0 ? this._degas(c, w, th, phi, gasK, arrK, arrRef, vBed, bMax, fEscape) : bub[c];
+          const kr = (1 - sg) * (1 - sg) * (1 - sg);
+          visc[c] = waterViscosity(bedT[c]) * ref * a * a * a * b * b * (tip[c] ? clog : 1) / kr;
           if (th >= 0.5) {
             bedCell[c] = 1;
             const fill = dens[c] * satNorm[c] * (1 / 0.75);
@@ -1153,6 +1185,23 @@ class Sim3D<S extends Scene3D = Scene3D> {
     }
   }
 
+  /** Wet grounds give off their CO₂ as bubbles in the pores (see sim.ts); returns the share they take. */
+  _degas(c: number, w: number, th: number, phi: number, gasK: number, arrK: number, arrRef: number,
+    vBed: number, bMax: number, fEscape: number): number {
+    const { gas, bub } = this;
+    let sg = bub[c] * fEscape;
+    const g = gas[c];
+    if (g > 0 && w > 0) {
+      const TK = this.bedT[c] + 273.15;
+      const dg = g * (1 - Math.exp(-gasK * w * Math.exp(arrK * (arrRef - 1 / TK))));
+      gas[c] = g - dg;
+      if (th >= 0.5) sg += dg * (8.314 * TK / (101325 * 0.044)) / (phi * this.gMax[c] * vBed);
+    }
+    if (sg > bMax) sg = bMax;
+    bub[c] = sg;
+    return sg;
+  }
+
   _moveGrounds(a: number, b: number, m: number): void {
     const { bedMass, soaked, sol, fines, bedT, cw, cCoffee } = this;
     const G = bedMass[a];
@@ -1162,8 +1211,10 @@ class Sim3D<S extends Scene3D = Scene3D> {
     const cb = bedMass[b] * cCoffee + soaked[b] * cw, ca = m * cCoffee + w * cw;
     bedT[b] = (cb * bedT[b] + ca * bedT[a]) / (cb + ca);
     bedMass[b] += m; soaked[b] += w; sol[b] += so; fines[b] += f;
-    if (m === G) { bedMass[a] = 0; soaked[a] = 0; sol[a] = 0; fines[a] = 0; }
-    else { bedMass[a] = G - m; soaked[a] -= w; sol[a] -= so; fines[a] -= f; }
+    const gas = this.gas, gx = x * gas[a];
+    gas[b] += gx;
+    if (m === G) { bedMass[a] = 0; soaked[a] = 0; sol[a] = 0; fines[a] = 0; gas[a] = 0; this.bub[a] = 0; }
+    else { bedMass[a] = G - m; soaked[a] -= w; sol[a] -= so; fines[a] -= f; gas[a] -= gx; }
     const j = ((b % this.sz) / this.sy) | 0;
     if (j > this.jBedTop) this.jBedTop = j;
   }
@@ -1200,8 +1251,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
     const x = m / G, w = x * soaked[b], so = x * sol[b], f = x * fines[b];
     const cp = pm[p] * cw + pg[p] * cCoffee + pga[p] * cw, ca = m * cCoffee + w * cw;
     pT[p] = (cp * pT[p] + ca * bedT[b]) / (cp + ca);
-    if (m === G) { bedMass[b] = 0; soaked[b] = 0; sol[b] = 0; fines[b] = 0; }
-    else { bedMass[b] = G - m; soaked[b] -= w; sol[b] -= so; fines[b] -= f; }
+    if (m === G) { bedMass[b] = 0; soaked[b] = 0; sol[b] = 0; fines[b] = 0; this.gas[b] = 0; this.bub[b] = 0; }
+    else { bedMass[b] = G - m; soaked[b] -= w; sol[b] -= so; fines[b] -= f; this.gas[b] *= 1 - x; }
     pg[p] += m; pga[p] += w; pgs[p] += so; pf[p] += f / pm[p];
   }
 
@@ -1579,7 +1630,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
   advect(dt: number): void {
     const { h, ih, px, py, pz, pvx, pvy, pvz, pc, pm, pT, bedCell, sol, wet, g, sy, sz } = this;
     const { type, cut, bedT, bedMass, bodies, cw, cCoffee, ambient } = this;
-    const { pf, pg, pga, pgs, por, ipor, fines, soaked, gMax, theta, tip, cnt, bufG, bufA, bufS, bufH, bufM, bufList } = this;
+    const { pf, pg, pga, pgs, por, ipor, fines, soaked, gMax, theta, tip, cnt, bufG, bufA, bufS, bufH, bufM, bufList, bub } = this;
     const fWall = this.hWall / (this.rho * cw * h) * dt, fAir = this.hAir / (this.rho * cw * h) * dt;
     const fBed = 1 - Math.exp(-dt / this.tauBed);
     const arrK = this.extractEa / 8.314, arrRef = 1 / (this.refTemp + 273.15);
@@ -1648,8 +1699,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
       if (G > 0) {
         const cap = ar * G - soaked[c];
         if (cap > 0) {
-          // Dry grounds soak water up; whatever it had dissolved stays with it.
-          let dm = pm[p] * fAbs;
+          // Dry grounds soak water up; whatever it had dissolved stays with it. Bubbles keep some of it off.
+          let dm = pm[p] * fAbs * (1 - bub[c]);
           if (pm[p] - dm < 0.1 * mT) dm = pm[p];
           if (dm > cap) dm = cap;
           sol[c] += pc[p] * dm;
@@ -1672,7 +1723,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
         }
         if (kT > 0) {
           const mW = pm[p], th = theta[c];
-          let dm = kT * (sol[c] / (yieldMax * G)) * (cSat - pc[p]) * mW * (th < 1 ? th : 1);
+          let dm = kT * (sol[c] / (yieldMax * G)) * (cSat - pc[p]) * mW * (th < 1 ? th : 1) * (1 - bub[c]);
           if (dm > sol[c]) dm = sol[c];
           sol[c] -= dm; pc[p] += dm / mW;
         }
@@ -1696,7 +1747,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
         if (b >= 0 && bedCell[b] && pc[p] < cSat) {
           const mW = pm[p];
           const agit = Math.min(1, vmag * 8);
-          let dm = kSurf * agit * wet[b] * (sol[b] / (yieldMax * bedMass[b])) * (cSat - pc[p]) * mW;
+          let dm = kSurf * agit * wet[b] * (1 - bub[b]) * (sol[b] / (yieldMax * bedMass[b])) * (cSat - pc[p]) * mW;
           if (dm > sol[b]) dm = sol[b];
           sol[b] -= dm; pc[p] += dm / mW;
         }
@@ -1939,11 +1990,13 @@ class Sim3D<S extends Scene3D = Scene3D> {
     // Drops in the air count as already in the server.
     let ms = server.mass, ss = server.solute, hs = server.heat;
     for (let d = 0; d < this.nDrips; d++) { ms += this.dm[d]; ss += this.dc[d] * this.dm[d]; hs += this.dm[d] * cw * this.dT[d]; }
-    let bedC = 0, heatBed = 0, loose = 0, loose0 = 0, resting = 0;
+    let bedC = 0, heatBed = 0, loose = 0, loose0 = 0, resting = 0, gasLeft = 0, bubbles = 0;
     for (let c = 0; c < this.N; c++) {
       loose0 += this.fines0[c];
       const G = this.bedMass[c];
       if (!(G > 0)) continue;
+      gasLeft += this.gas[c];
+      if (this.bedCell[c]) bubbles += this.bub[c] * this.por[c] * this.gMax[c] / this.bulkDensity;
       const cb = G * cCoffee + this.soaked[c] * cw;
       bedC += cb; heatBed += cb * this.bedT[c];
       loose += this.fines[c]; resting += G;
@@ -1964,6 +2017,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
       spilled: this.lostMass * 1000,
       fines: { start: loose0 * 1000, loose: loose * 1000, moving: dust * 1000, atPaper: this.finesAtPaper * 1000, lost: this.finesLost * 1000 },
       clog: this.clogFactor(),
+      co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6 },
       grounds: { bed: resting * 1000, afloat: afloat * 1000, lost: this.groundsLost * 1000 },
       tds: ms > 0 ? ss / ms : 0,
       dripperTds: md > 0 ? sd / md : 0,

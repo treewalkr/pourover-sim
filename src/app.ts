@@ -20,11 +20,12 @@ interface State {
   dose: number;
   ratio: number;
   temp: number;
+  roast: number;
   running: boolean;
   mode: 'auto' | 'manual';
 }
 /** The keys the range sliders and the radio groups write. */
-type RangeKey = 'flow' | 'height' | 'temp' | 'grind' | 'dose' | 'ratio';
+type RangeKey = 'flow' | 'height' | 'temp' | 'grind' | 'dose' | 'ratio' | 'roast';
 type SegmentKey = 'view' | 'speed' | 'detail' | 'model' | 'pattern';
 /** One point of the weight chart, in grams against seconds. */
 interface HistPoint { t: number; poured: number; inServer: number; inDripper: number }
@@ -71,7 +72,7 @@ const speedLabel = (v: number): string => v === 0.25 ? '¼×' : v === 0.5 ? '½�
 
 // A circling pour: the recipe spirals out to this radius, and every turn takes this long.
 const CIRCLE = { radius: 14 * MM, period: 2 };
-const state: State = { model: '3d', pattern: 'circles', view: 'liquid', speed: 1, detail: 'balanced', flow: 6, height: 10, grind: 50, dose: 15, ratio: 15, temp: 93, running: true, mode: 'auto' };
+const state: State = { model: '3d', pattern: 'circles', view: 'liquid', speed: 1, detail: 'balanced', flow: 6, height: 10, grind: 50, dose: 15, ratio: 15, temp: 93, roast: 14, running: true, mode: 'auto' };
 const scene = v60Scene({ dose: state.dose });
 const stage = $('stage');
 const renderer = new Renderer(stage, scene);
@@ -89,7 +90,7 @@ const permeability = () => K_FINE * Math.pow(K_COARSE / K_FINE, state.grind / 10
 const grindName = () => ['Fine', 'Medium-fine', 'Medium', 'Medium-coarse', 'Coarse'][Math.min(4, Math.floor(state.grind / 20.01))];
 
 function createSim() {
-  const opt = { perm: permeability(), flow: state.flow, kettleTemp: state.temp };
+  const opt = { perm: permeability(), flow: state.flow, kettleTemp: state.temp, roastDays: state.roast };
   sim = state.model === '3d' ? new Sim3D(scene, { ...opt, h: DETAIL_3D[state.detail] }) : new Sim(scene, { ...opt, h: DETAIL[state.detail] });
   window.v60 = { sim, state, scene };
 }
@@ -185,6 +186,11 @@ bindRange('grind', 'grind', () => grindName(), () => sim.setPermeability(permeab
 bindRange('dose', 'dose', () => state.dose + ' g', () => {
   scene.setDose(state.dose);
   sim.buildBed();
+  if (state.mode === 'auto') startAuto(); else resetIdle();
+});
+// The grounds' CO₂ is set when they are put in dry, so a new roast age starts again.
+bindRange('roast', 'roast', () => state.roast + ' days ago', () => {
+  sim.roastDays = state.roast;
   if (state.mode === 'auto') startAuto(); else resetIdle();
 });
 // The recipe pours until it reaches the new total, so this can change mid-brew.
@@ -526,6 +532,8 @@ function updateReadouts(perf: { steps: number; ratio: number }): void {
 
   $('sRatio').textContent = s.poured > 0.5 ? '1 : ' + (s.poured / s.dose).toFixed(1) : '–';
   $('sHeld').textContent = s.held.toFixed(1);
+  // Share of the grounds' CO₂ that the water has driven out.
+  $('sGas').textContent = s.co2.start > 0 && s.co2.left < s.co2.start ? Math.round(100 * (1 - s.co2.left / s.co2.start)).toString() : '–';
   // How much harder the bottom of the bed has become to flow through.
   $('sClog').textContent = s.poured > 0.5 ? '+' + Math.round((s.clog - 1) * 100) : '–';
   const cup = s.inServer > 1;

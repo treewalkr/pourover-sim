@@ -17,6 +17,9 @@ interface Program { p: WebGLProgram; u: Record<string, WebGLUniformLocation | nu
 /** The solver is the 3D one. */
 const is3D = (s: AnySim): s is Sim3D => s.is3D === true;
 /** A 2D context, which a canvas only fails to give once it has another kind. */
+/** A colour channel blended a share `f` of the way towards the froth of a blooming bed. */
+const foam = (v: number, froth: number, f: number): number => v + (froth - v) * f;
+
 function ctx2d(c: HTMLCanvasElement): CanvasRenderingContext2D {
   const ctx = c.getContext('2d');
   if (!ctx) throw new Error('no 2D canvas context');
@@ -185,7 +188,7 @@ class Renderer {
   fw = 2; fh = 2;
   pbuf?: Float32Array;
   // Scratch for the bed picture and the view from above.
-  bedA?: Float32Array; bedW?: Float32Array;
+  bedA?: Float32Array; bedW?: Float32Array; bedB?: Float32Array;
   topM?: Float32Array; topC?: Float32Array; topBed?: Float32Array; topWet?: Float32Array;
   topImg?: HTMLCanvasElement; topData?: ImageData;
   _lastScene?: AnySim;
@@ -401,20 +404,20 @@ class Renderer {
     const { scene, S, ph } = this;
     const cone = scene.cone;
     const h = sim.h, nx = sim.nx, pad = sim.pad, K = 4;
-    const { theta, wet, gMax } = sim;
+    const { theta, wet, gMax, bub } = sim;
     const j0 = Math.max(0, sim.jLow - 1), j1 = Math.min(sim.ny - 1, sim.jBedTop + 2);
     const yTop = Math.min((j1 + 1) * h, cone.yTop), rTop = scene.coneRadius(yTop);
     const m = Math.min(nx - pad - 1, Math.ceil(rTop / h) + 2), hh = j1 - j0 + 1;
     // Grounds and their wetness in the half the solver holds, carried past the paper so the smoothed rim does not fade out.
-    if (!this.bedA || !this.bedW || this.bedA.length < m * hh) { this.bedA = new Float32Array(m * hh); this.bedW = new Float32Array(m * hh); }
-    const A = this.bedA, W = this.bedW;
+    if (!this.bedA || !this.bedW || !this.bedB || this.bedA.length < m * hh) { this.bedA = new Float32Array(m * hh); this.bedW = new Float32Array(m * hh); this.bedB = new Float32Array(m * hh); }
+    const A = this.bedA, W = this.bedW, B = this.bedB;
     for (let j = j0; j <= j1; j++) {
       const jj = Math.max(j, sim.jLow);
       let last = -1;
       for (let i = pad; i < pad + m && gMax[i + jj * nx] > 0; i++) last = i;
       for (let i = 0; i < m; i++) {
         const c = Math.min(pad + i, last) + jj * nx, t = last < 0 ? 0 : Math.min(1, theta[c]);
-        A[i + (j - j0) * m] = t; W[i + (j - j0) * m] = last < 0 ? 0 : t * Math.min(1, wet[c]);
+        A[i + (j - j0) * m] = t; W[i + (j - j0) * m] = last < 0 ? 0 : t * Math.min(1, wet[c]); B[i + (j - j0) * m] = last < 0 ? 0 : t * bub[c];
       }
     }
     // A few pixels per cell, interpolated: the solver's cells would show as steps otherwise.
@@ -436,9 +439,11 @@ class Renderer {
         e = e < 0 ? 0 : e > 1 ? 1 : e;
         if (e === 0) continue;
         const wt = (w00 * W[k] + w10 * W[k + 1] + w01 * W[k + m] + w11 * W[k + m + 1]) / th;
+        // Grounds full of bubbles froth up paler, as a blooming bed does.
+        const fb = Math.min(1, 1.6 * (w00 * B[k] + w10 * B[k + 1] + w01 * B[k + m] + w11 * B[k + m + 1]) / th);
         // A darker skin where the grounds end.
         const skin = 1 - 0.3 * (1 - Math.min(1, Math.max(0, (th - 0.5) / 0.4)));
-        const cr = (154 + (52 - 154) * wt) * skin, cg = (113 + (28 - 113) * wt) * skin, cb = (73 + (15 - 73) * wt) * skin;
+        const cr = foam(154 + (52 - 154) * wt, 186, fb) * skin, cg = foam(113 + (28 - 113) * wt, 136, fb) * skin, cb = foam(73 + (15 - 73) * wt, 92, fb) * skin;
         const al = Math.round(255 * e * e * (3 - 2 * e));
         for (const ii of [m * K + sx, m * K - 1 - sx]) {
           const o = (row + ii) * 4;
@@ -511,13 +516,13 @@ class Renderer {
     const { scene, S, ph } = this;
     const cone = scene.cone;
     const h = sim.h, sy = sim.sy, K = 4;
-    const { theta, wet, gMax } = sim;
+    const { theta, wet, gMax, bub } = sim;
     const ic = (sim.nx - 1) >> 1, base = ((sim.nz - 1) >> 1) * sim.sz;
     const j0 = Math.max(0, sim.jLow - 1), j1 = Math.min(sim.ny - 1, sim.jBedTop + 2);
     const yTop = Math.min(sim.oy + (j1 + 1) * h, cone.yTop), rTop = scene.coneRadius(yTop);
     const m = Math.min(ic - 1, Math.ceil(rTop / h) + 2), cols = 2 * m + 1, hh = j1 - j0 + 1;
-    if (!this.bedA || !this.bedW || this.bedA.length < cols * hh) { this.bedA = new Float32Array(cols * hh); this.bedW = new Float32Array(cols * hh); }
-    const A = this.bedA, W = this.bedW;
+    if (!this.bedA || !this.bedW || !this.bedB || this.bedA.length < cols * hh) { this.bedA = new Float32Array(cols * hh); this.bedW = new Float32Array(cols * hh); this.bedB = new Float32Array(cols * hh); }
+    const A = this.bedA, W = this.bedW, B = this.bedB;
     for (let j = j0; j <= j1; j++) {
       const jj = Math.max(j, sim.jLow), row = jj * sy + base;
       // The run of cells that can hold grounds, carried past the paper so the smoothed rim does not fade out.
@@ -525,7 +530,7 @@ class Renderer {
       if (gMax[ic + row] > 0) { lo = ic; while (lo > ic - m && gMax[lo - 1 + row] > 0) lo--; while (hi < ic + m && gMax[hi + 1 + row] > 0) hi++; }
       for (let a = 0; a < cols; a++) {
         const c = Math.min(Math.max(ic - m + a, lo), hi) + row, t = hi < lo ? 0 : Math.min(1, theta[c]);
-        A[a + (j - j0) * cols] = t; W[a + (j - j0) * cols] = hi < lo ? 0 : t * Math.min(1, wet[c]);
+        A[a + (j - j0) * cols] = t; W[a + (j - j0) * cols] = hi < lo ? 0 : t * Math.min(1, wet[c]); B[a + (j - j0) * cols] = hi < lo ? 0 : t * bub[c];
       }
     }
     const w = cols * K, hp = hh * K;
@@ -546,9 +551,10 @@ class Renderer {
         e = e < 0 ? 0 : e > 1 ? 1 : e;
         if (e === 0) continue;
         const wt = (w00 * W[k] + w10 * W[k + 1] + w01 * W[k + cols] + w11 * W[k + cols + 1]) / th;
+        const fb = Math.min(1, 1.6 * (w00 * B[k] + w10 * B[k + 1] + w01 * B[k + cols] + w11 * B[k + cols + 1]) / th);
         const skin = 1 - 0.3 * (1 - Math.min(1, Math.max(0, (th - 0.5) / 0.4)));
         const o = (row + sx) * 4;
-        px[o] = (154 + (52 - 154) * wt) * skin; px[o + 1] = (113 + (28 - 113) * wt) * skin; px[o + 2] = (73 + (15 - 73) * wt) * skin;
+        px[o] = foam(154 + (52 - 154) * wt, 186, fb) * skin; px[o + 1] = foam(113 + (28 - 113) * wt, 136, fb) * skin; px[o + 2] = foam(73 + (15 - 73) * wt, 92, fb) * skin;
         px[o + 3] = Math.round(255 * e * e * (3 - 2 * e));
       }
     }

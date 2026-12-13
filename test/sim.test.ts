@@ -56,8 +56,8 @@ test("flow through a porous plug follows Darcy's law", () => {
     inBed(x: number, y: number) { return y >= 40 * mm && y <= 70 * mm; },
   };
   const K = 1.2e-10, L = 30 * mm, top = 70 * mm;
-  // A plain porous plug: nothing soaks in, swells or clogs.
-  const sim = new Sim(scene, { h: 2 * mm, perm: K, absorbRatio: 0, swell: 0, finesShare: 0 });
+  // A plain porous plug: nothing soaks in, swells, clogs or gives off gas.
+  const sim = new Sim(scene, { h: 2 * mm, perm: K, absorbRatio: 0, swell: 0, finesShare: 0, co2Fresh: 0 });
   sim.fillRect(0, 40 * mm, R, 120 * mm);
   const alpha = sim.nu / K;
   const passed = () => { let b = sim.lostMass; for (let p = 0; p < sim.n; p++) if (sim.py[p] < 40 * mm) b += sim.pm[p]; return b; };
@@ -453,4 +453,24 @@ test('a finer grind drains more slowly and extracts more', () => {
   const fine = brew(3.3e-10), coarse = brew(9.5e-10);
   assert.ok(fine.time > coarse.time + 30, `fine ${fine.time.toFixed(0)} s vs coarse ${coarse.time.toFixed(0)} s`);
   assert.ok(fine.ey > coarse.ey + 0.02, `fine ${(fine.ey * 100).toFixed(1)} % vs coarse ${(coarse.ey * 100).toFixed(1)} %`);
+});
+
+test('fresh grounds bubble through the bloom, drain more slowly, and are spent by its end', () => {
+  const bloom = (roastDays: number) => {
+    const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays });
+    const auto = new AutoBrew(sim);
+    let peak = 0, at20 = 0;
+    run(sim, 40, () => {
+      auto.update(sim.lastDt);
+      const s = sim.stats();
+      if (s.co2.bubbles > peak) peak = s.co2.bubbles;
+      if (!at20 && sim.time >= 20) at20 = s.inServer;
+    });
+    return { peak, at20, s: sim.stats() };
+  };
+  const fresh = bloom(3), stale = bloom(60);
+  assert.ok(fresh.s.co2.start > 20 * stale.s.co2.start, `CO₂ ${fresh.s.co2.start.toFixed(0)} mg fresh, ${stale.s.co2.start.toFixed(1)} mg stale`);
+  assert.ok(fresh.peak > 1, `fresh grounds hold ${fresh.peak.toFixed(1)} mL of bubbles at most`);
+  assert.ok(fresh.at20 < 0.8 * stale.at20, `in the server at 20 s: ${fresh.at20.toFixed(1)} g fresh, ${stale.at20.toFixed(1)} g stale`);
+  assert.ok(fresh.s.co2.left < 0.2 * fresh.s.co2.start, `${fresh.s.co2.left.toFixed(0)} of ${fresh.s.co2.start.toFixed(0)} mg left after the bloom`);
 });

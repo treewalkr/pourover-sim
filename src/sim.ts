@@ -147,6 +147,12 @@ export interface SimOptions {
   hWall?: number;
   hOut?: number;
   extractEa?: number;
+  /** Days since roasting; fresher coffee holds more CO₂. */
+  roastDays?: number;
+  /** CO₂ a fresh roast gives off when brewed, kg per kg of grounds. */
+  co2Fresh?: number;
+  /** s for wet grounds to give off their CO₂, at refTemp. */
+  gasTau?: number;
   dripperC?: number;
   serverC?: number;
   flow?: number;
@@ -382,6 +388,12 @@ class Sim {
   declare tauBed: number;
   declare kMixT: number;
   declare extractEa: number;
+  declare roastDays: number;
+  declare co2Fresh: number;
+  declare co2Age: number;
+  declare gasTau: number;
+  declare gasEscape: number;
+  declare bubbleMax: number;
   declare bodies: Body[];
   declare kx: number;
   declare kr: number;
@@ -450,6 +462,9 @@ class Sim {
   declare ipor: Float32Array;
   declare satNorm: Float32Array;
   declare tip: Uint8Array;
+  declare gas: Float64Array;
+  declare bub: Float32Array;
+  declare gasStart: number;
   declare bedList: Int32Array;
   declare nBed: number;
   declare bufG: Float64Array;
@@ -598,6 +613,14 @@ class Sim {
     this.tauBed = 0.3;                 // s for water and the grounds it passes to even out
     this.kMixT = 0.1;                  // heat exchange between touching particles
     this.extractEa = opt.extractEa ?? 25000; // J/mol: how strongly extraction slows as water cools
+    // Bloom gas. Roasting leaves CO₂ in the grounds, less the longer ago it was; hot water drives it
+    // out as bubbles. While they sit in the pores they hold water off the grounds and out of the way.
+    this.roastDays = opt.roastDays ?? 14;
+    this.co2Fresh = opt.co2Fresh ?? 0.005; // kg of CO₂ per kg of grounds just after roasting
+    this.co2Age = 14;                  // days for that to fall by a factor e
+    this.gasTau = opt.gasTau ?? 12;    // s for wet grounds to give off their gas, at refTemp
+    this.gasEscape = 0.4;              // 1/s: how fast bubbles work their way up and out of the bed
+    this.bubbleMax = 0.5;              // most of the pore space bubbles can hold before they burst out
     // The dripper and the server each warm up as one body (heat capacity in J/K, outer area in m²).
     this.bodies = [
       { name: 'dripper', C: opt.dripperC ?? 150, area: 0.021, T: this.ambient },
@@ -687,6 +710,8 @@ class Sim {
     this.ipor = new Float32Array(N).fill(1);
     this.satNorm = new Float32Array(N);  // 1 / (what `dens` reads in a cell when everything around it is full)
     this.tip = new Uint8Array(N);        // cells just above the paper, where fines collect
+    this.gas = new Float64Array(N);      // kg of CO₂ still in the grounds
+    this.bub = new Float32Array(N);      // share of the pore space taken by bubbles
     this.bedList = new Int32Array(N); this.nBed = 0; // cells that hold any grounds
     // Grounds sinking out of one cell's water into the next cell down, on their way between particles.
     this.bufG = new Float64Array(N); this.bufA = new Float64Array(N); this.bufS = new Float64Array(N);
@@ -833,6 +858,10 @@ class Sim {
     this.soaked.fill(0);
     for (let c = 0; c < N; c++) this.sol[c] = this.maxYield * this.bedMass0[c];
     this.fines.set(this.fines0);
+    const co2 = this.co2PerKg();
+    this.gasStart = 0;
+    for (let c = 0; c < N; c++) { this.gas[c] = co2 * this.bedMass0[c]; this.gasStart += this.gas[c]; }
+    this.bub.fill(0);
     this.bedT.fill(this.ambient);
     this.theta.fill(0); this.bedCell.fill(0); this.wet.fill(0);
     this.por.fill(1); this.ipor.fill(1); this.visc.fill(0); this.slow.fill(1);
@@ -843,6 +872,9 @@ class Sim {
     this.groundsLost = 0;
     this.bedState(0);
   }
+
+  /** kg of CO₂ each kg of grounds gives off, for the roast age. */
+  co2PerKg(): number { return this.co2Fresh * Math.exp(-this.roastDays / this.co2Age); }
 
   /** Change the grind. The fines not yet washed out scale with it. */
   setPermeability(K: number) {
@@ -1311,7 +1343,7 @@ class Sim {
    *    paths: its relative permeability falls off as the cube of how full they are.
    */
   bedState(dt = 0) {
-    const { nx, ny, bedList, bedMass, gMax, soaked, bedT, theta, bedCell, visc, por, ipor, wet, tip, slow, dens, satNorm } = this;
+    const { nx, ny, bedList, bedMass, gMax, soaked, bedT, theta, bedCell, visc, por, ipor, wet, tip, slow, dens, satNorm, gas, bub } = this;
     if (dt > 0 && this.g > 0) this.settleBed(dt);
     for (let n = 0; n < this.nBed; n++) {
       const c = bedList[n];
@@ -1320,6 +1352,8 @@ class Sim {
     const ref = 1 / waterViscosity(this.refTemp);
     const phi0 = this.porosity, s0 = 1 - phi0, swell = this.swell, ar = this.absorbRatio;
     const clog = this.clogFactor();
+    const gasK = dt / this.gasTau, arrK = this.extractEa / 8.314, arrRef = 1 / (this.refTemp + 273.15);
+    const vBed = 1 / this.bulkDensity, bMax = this.bubbleMax, fEscape = Math.exp(-this.gasEscape * dt);
     let nBed = 0, top = this.jLow;
     const jTop = Math.min(ny - 1, this.jBedTop);
     for (let j = this.jLow; j <= jTop; j++) {
@@ -1333,7 +1367,10 @@ class Sim {
         const s = s0 * (1 + swell * w) * t1, phi = 1 - s;
         theta[c] = th; wet[c] = w; por[c] = phi; ipor[c] = 1 / phi;
         const a = phi0 / phi, b = s / s0;
-        visc[c] = waterViscosity(bedT[c]) * ref * a * a * a * b * b * (tip[c] ? clog : 1);
+        const sg = dt > 0 ? this._degas(c, w, th, phi, gasK, arrK, arrRef, vBed, bMax, fEscape) : bub[c];
+        // Water's relative permeability falls as the cube of its share of the pores.
+        const kr = (1 - sg) * (1 - sg) * (1 - sg);
+        visc[c] = waterViscosity(bedT[c]) * ref * a * a * a * b * b * (tip[c] ? clog : 1) / kr;
         if (th >= 0.5) {
           bedCell[c] = 1;
           // The fill reading wanders by a tenth or so in a full bed, so only clearly emptier cells count.
@@ -1346,6 +1383,28 @@ class Sim {
     }
     this.nBed = nBed;
     this.jBedTop = top;
+  }
+
+  /**
+   * Wet grounds give off their CO₂. In packed grounds it gathers as bubbles in the
+   * pores, which leak out of the bed at a steady rate; in loose grounds it goes
+   * straight up. Returns the share of the pores the bubbles now take.
+   */
+  _degas(c: number, w: number, th: number, phi: number, gasK: number, arrK: number, arrRef: number,
+    vBed: number, bMax: number, fEscape: number): number {
+    const { gas, bub } = this;
+    let sg = bub[c] * fEscape;
+    const g = gas[c];
+    if (g > 0 && w > 0) {
+      const TK = this.bedT[c] + 273.15;
+      const dg = g * (1 - Math.exp(-gasK * w * Math.exp(arrK * (arrRef - 1 / TK))));
+      gas[c] = g - dg;
+      // CO₂ at one atmosphere: ρ = p M / (R T).
+      if (th >= 0.5) sg += dg * (8.314 * TK / (101325 * 0.044)) / (phi * this.gMax[c] * vBed);
+    }
+    if (sg > bMax) sg = bMax;
+    bub[c] = sg;
+    return sg;
   }
 
   /**
@@ -1385,8 +1444,10 @@ class Sim {
     const cb = bedMass[b] * cCoffee + soaked[b] * cw, ca = m * cCoffee + w * cw;
     bedT[b] = (cb * bedT[b] + ca * bedT[a]) / (cb + ca);
     bedMass[b] += m; soaked[b] += w; sol[b] += so; fines[b] += f;
-    if (m === G) { bedMass[a] = 0; soaked[a] = 0; sol[a] = 0; fines[a] = 0; }
-    else { bedMass[a] = G - m; soaked[a] -= w; sol[a] -= so; fines[a] -= f; }
+    const gas = this.gas, gx = x * gas[a];
+    gas[b] += gx;
+    if (m === G) { bedMass[a] = 0; soaked[a] = 0; sol[a] = 0; fines[a] = 0; gas[a] = 0; this.bub[a] = 0; }
+    else { bedMass[a] = G - m; soaked[a] -= w; sol[a] -= so; fines[a] -= f; gas[a] -= gx; }
   }
 
   /**
@@ -1427,8 +1488,9 @@ class Sim {
     const x = m / G, w = x * soaked[b], so = x * sol[b], f = x * fines[b];
     const cp = pm[p] * cw + pg[p] * cCoffee + pga[p] * cw, ca = m * cCoffee + w * cw;
     pT[p] = (cp * pT[p] + ca * bedT[b]) / (cp + ca);
-    if (m === G) { bedMass[b] = 0; soaked[b] = 0; sol[b] = 0; fines[b] = 0; }
-    else { bedMass[b] = G - m; soaked[b] -= w; sol[b] -= so; fines[b] -= f; }
+    // Grounds stirred up into the water lose what gas they had left.
+    if (m === G) { bedMass[b] = 0; soaked[b] = 0; sol[b] = 0; fines[b] = 0; this.gas[b] = 0; this.bub[b] = 0; }
+    else { bedMass[b] = G - m; soaked[b] -= w; sol[b] -= so; fines[b] -= f; this.gas[b] *= 1 - x; }
     // Being stirred up shakes the loose fines out into the water.
     pg[p] += m; pga[p] += w; pgs[p] += so; pf[p] += f / pm[p];
   }
@@ -1872,7 +1934,7 @@ class Sim {
   advect(dt: number) {
     const { nx, h, ih, px, py, pvx, pvy, pc, pm, pT, pe, bedCell, sol, wet, xoff, g } = this;
     const { type, cut, bedT, bedMass, bodies, scene, cw, cCoffee, ambient } = this;
-    const { pf, pg, pga, pgs, por, ipor, fines, soaked, gMax, theta, tip, cnt, bufG, bufA, bufS, bufH, bufM, bufList } = this;
+    const { pf, pg, pga, pgs, por, ipor, fines, soaked, gMax, theta, tip, cnt, bufG, bufA, bufS, bufH, bufM, bufList, bub } = this;
     // A layer one cell thick against a wall or the air trades heat at h_coefficient / (ρ c h) per second.
     const fWall = this.hWall / (this.rho * cw * h) * dt, fAir = this.hAir / (this.rho * cw * h) * dt;
     const fBed = 1 - Math.exp(-dt / this.tauBed);
@@ -1953,8 +2015,8 @@ class Sim {
         if (bedCell[c]) pe[p] = 0;
         const cap = ar * G - soaked[c];
         if (cap > 0) {
-          // Dry grounds soak water up; whatever it had dissolved stays with it.
-          let dm = pm[p] * fAbs;
+          // Dry grounds soak water up; whatever it had dissolved stays with it. Bubbles keep some of it off.
+          let dm = pm[p] * fAbs * (1 - bub[c]);
           if (pm[p] - dm < 0.1 * this.targetMass(x - xoff)) dm = pm[p];
           if (dm > cap) dm = cap;
           sol[c] += pc[p] * dm;
@@ -1978,9 +2040,10 @@ class Sim {
           pT[p] -= q / cp; bedT[c] += q / cb;
         }
         if (kT > 0) {
-          // A cell that is only part grounds has that much less for the water to work on.
+          // A cell that is only part grounds has that much less for the water to work on,
+          // and grounds wrapped in bubbles are that much less in touch with it.
           const mW = pm[p], th = theta[c];
-          let dm = kT * (sol[c] / (yieldMax * G)) * (cSat - pc[p]) * mW * (th < 1 ? th : 1);
+          let dm = kT * (sol[c] / (yieldMax * G)) * (cSat - pc[p]) * mW * (th < 1 ? th : 1) * (1 - bub[c]);
           if (dm > sol[c]) dm = sol[c];
           sol[c] -= dm; pc[p] += dm / mW;
         }
@@ -2006,7 +2069,7 @@ class Sim {
           // Water stirring just above the bed picks up solubles from its surface.
           const mW = pm[p];
           const agit = Math.min(1, Math.sqrt(vx * vx + vy * vy) * 8);
-          let dm = kSurf * agit * wet[b] * (sol[b] / (yieldMax * bedMass[b])) * (cSat - pc[p]) * mW;
+          let dm = kSurf * agit * wet[b] * (1 - bub[b]) * (sol[b] / (yieldMax * bedMass[b])) * (cSat - pc[p]) * mW;
           if (dm > sol[b]) dm = sol[b];
           sol[b] -= dm; pc[p] += dm / mW;
         }
@@ -2244,11 +2307,13 @@ class Sim {
       if (bedCell[((px[p] * ih) | 0) + ((py[p] * ih) | 0) * nx]) mb += m;
       if (r === 0) { md += m; sd += pc[p] * m; td += pT[p] * m; } else if (r === 1) { ms += m; ss += pc[p] * m; ts += pT[p] * m; } else msp += m;
     }
-    let bedC = 0, heatBed = 0, loose = 0, loose0 = 0, resting = 0;
+    let bedC = 0, heatBed = 0, loose = 0, loose0 = 0, resting = 0, gasLeft = 0, bubbles = 0;
     for (let c = this.jLow * nx; c < nx * ny; c++) {
       loose0 += this.fines0[c];
       const G = this.bedMass[c];
       if (!(G > 0)) continue;
+      gasLeft += this.gas[c];
+      if (this.bedCell[c]) bubbles += this.bub[c] * this.por[c] * this.gMax[c] / this.bulkDensity;
       const cb = G * cCoffee + this.soaked[c] * cw;
       bedC += cb; heatBed += cb * this.bedT[c];
       loose += this.fines[c]; resting += G;
@@ -2270,6 +2335,8 @@ class Sim {
       // Fines in grams: still loose in the bed, riding the water, caught at the paper, and gone with lost water.
       fines: { start: loose0 * 1000, loose: loose * 1000, moving: dust * 1000, atPaper: this.finesAtPaper * 1000, lost: this.finesLost * 1000 },
       clog: this.clogFactor(),
+      // CO₂ in milligrams: in the grounds at the start and still there now; bubbles in the pores in millilitres.
+      co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6 },
       // Grounds in grams: lying in the bed, being carried by the water, and lost with water that left the scene.
       grounds: { bed: resting * 1000, afloat: afloat * 1000, lost: this.groundsLost * 1000 },
       tds: ms > 0 ? ss / ms : 0,
