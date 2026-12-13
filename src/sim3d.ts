@@ -72,7 +72,7 @@ export interface Sim3DOptions {
   cSat?: number; kEx?: number; kSurf?: number;
   kettleTemp?: number; ambient?: number; hAir?: number; hWall?: number; hOut?: number; extractEa?: number;
   /** Days since roasting, CO₂ of a fresh roast (kg/kg) and s for wet grounds to give it off (see sim.ts). */
-  roastDays?: number; co2Fresh?: number; gasTau?: number; gasSlow?: number; gasSlowTau?: number; gasPush?: number;
+  roastDays?: number; co2Fresh?: number; gasTau?: number; gasSlow?: number; gasSlowTau?: number; gasPush?: number; ventStir?: number;
   /** Roast level (default medium; see ROASTS in sim.ts). */
   roast?: RoastLevel;
   /** How much of their own volume bubbles push the grounds apart by (see sim.ts). */
@@ -93,7 +93,7 @@ export interface Stats3D {
   clog: number;
   /** CO₂ in mg, in the grounds at the start and now; in mL, bubbles in the pores, all given off, and gone out of the bed. */
   co2: { start: number; left: number; bubbles: number; released: number; vented: number };
-  grounds: { bed: number; afloat: number; lost: number };
+  grounds: { bed: number; afloat: number; lost: number; byGas: number };
   tds: number; dripperTds: number; ey: number;
   brewTemp: number; cupTemp: number; bedTemp: number; dripperTemp: number; serverTemp: number;
   heat: { start: number; poured: number; water: number; bed: number; equipment: number; air: number; lost: number };
@@ -275,6 +275,9 @@ class Sim3D<S extends Scene3D = Scene3D> {
   declare gasSlow: number;
   declare gasSlowTau: number;
   declare gasPush: number;
+  declare bubbleRise: number;
+  declare ventStir: number;
+  declare groundsByGas: number;
   declare gasRise: number;
   declare ventTau: number;
   declare dome: number;
@@ -520,6 +523,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.gasSlow = opt.gasSlow ?? 0.2;
     this.gasSlowTau = opt.gasSlowTau ?? 90;
     this.gasPush = opt.gasPush ?? 0.3;
+    this.bubbleRise = 0.2;
+    this.ventStir = opt.ventStir ?? 5;
     this.gasRise = 0.003;
     this.ventTau = 0.5;
     this.dome = opt.dome ?? 1;
@@ -840,7 +845,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.nBed = 0;
     this.jBedTop = this.jTop0;
     this.finesAtPaper = 0;
-    this.groundsLost = 0;
+    this.groundsLost = 0; this.groundsByGas = 0;
     this.bedState(0);
   }
 
@@ -1756,6 +1761,10 @@ class Sim3D<S extends Scene3D = Scene3D> {
     const ar = this.absorbRatio, yieldMax = this.maxYield, mT = this.targetMass();
     const kPick = this.finesPickup * dt, iSpeed = 1 / this.finesSpeed, kPore = this.bulkDensity / this.rho, bedFloor = this.bedFloor;
     const vCrit = this.erodeSpeed, kErode = this.erosion * kPore * dt * ih;
+    // Bubbles leaving the bed rise through the water at bubbleRise and stir up the grounds in
+    // their wakes. The share of the water they stir goes with the gas flux out of the cell below.
+    const vent = this.vent, vBub = this.bubbleRise, kVent = this.ventStir * this.bulkDensity * h / (this.ventTau * this.bubbleRise);
+    const kBub = vBub > vCrit ? kErode * (vBub - vCrit) : 0;
     const fSettle = Math.min(1, this.groundsSettle * (g / 9.81) * dt * ih), pack = 0.9;
     const body = bodies[0];
     let nBuf = 0;
@@ -1858,6 +1867,13 @@ class Sim3D<S extends Scene3D = Scene3D> {
       } else {
         let b = c - sy;
         if (speed > vCrit && kErode > 0 && bedMass[b] > 0 && !tip[b]) this._erode(p, b, kErode * (speed - vCrit) * pm[p]);
+        if (kBub > 0 && vent[b] > 0 && bedMass[b] > 0 && !tip[b]) {
+          // Gas flux = vent / ventTau over the cell's top face, gMax / (bulkDensity h).
+          const stir = vent[b] * kVent / gMax[b];
+          const g0 = bedMass[b];
+          this._erode(p, b, kBub * (stir < 1 ? stir : 1) * pm[p]);
+          this.groundsByGas += g0 - bedMass[b];
+        }
         if (!bedCell[b]) b -= sy;
         if (b >= 0 && bedCell[b] && pc[p] < cSat) {
           const mW = pm[p];
@@ -2133,7 +2149,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
       fines: { start: loose0 * 1000, loose: loose * 1000, moving: dust * 1000, atPaper: this.finesAtPaper * 1000, lost: this.finesLost * 1000 },
       clog: this.clogFactor(),
       co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6, released: this.gasReleased * 1e6, vented: this.gasVented * 1e6 },
-      grounds: { bed: resting * 1000, afloat: afloat * 1000, lost: this.groundsLost * 1000 },
+      grounds: { bed: resting * 1000, afloat: afloat * 1000, lost: this.groundsLost * 1000, byGas: this.groundsByGas * 1000 },
       tds: ms > 0 ? ss / ms : 0,
       dripperTds: md > 0 ? sd / md : 0,
       ey: dose > 0 ? (ss * 1000) / dose : 0,

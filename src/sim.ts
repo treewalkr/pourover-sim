@@ -213,6 +213,8 @@ export interface SimOptions {
   gasSlowTau?: number;
   /** How much of the bubbles' volume pushes water out of the pores, 0 to 1. */
   gasPush?: number;
+  /** Water a venting bubble's wake stirs, × the bubble's volume; 0 turns venting erosion off. */
+  ventStir?: number;
   /** Roast level (default medium). Set the scene's dose for its density first. */
   roast?: RoastLevel;
   /** Share of their own volume by which bubbles push the grounds apart: the bloom's dome (0: none). */
@@ -461,6 +463,9 @@ class Sim {
   declare gasSlow: number;
   declare gasSlowTau: number;
   declare gasPush: number;
+  declare bubbleRise: number;
+  declare ventStir: number;
+  declare groundsByGas: number;
   declare gasRise: number;
   declare ventTau: number;
   declare dome: number;
@@ -698,6 +703,8 @@ class Sim {
     this.gasSlow = opt.gasSlow ?? 0.2; // share of the gas that seeps out slowly, from inside the particles
     this.gasSlowTau = opt.gasSlowTau ?? 90; // s for that slow part
     this.gasPush = opt.gasPush ?? 0.3; // share of the bubbles' volume that pushes water out; the rest sits in pores the water has already left (set by eye)
+    this.bubbleRise = 0.2;             // m/s, a millimetre bubble rising through water (Clift, Grace & Weber 1978)
+    this.ventStir = opt.ventStir ?? 5; // water stirred by a bubble's wake, × its volume (set by eye; 0: venting lifts nothing)
     this.gasRise = 0.003;              // m/s that bubbles work their way up through wet grounds
     this.ventTau = 0.5;                // s that the gas leaving the bed's surface is averaged over
     this.dome = opt.dome ?? 1;         // share of their own volume by which bubbles push the grounds apart (0: no dome)
@@ -957,7 +964,7 @@ class Sim {
     this.nBed = 0;
     this.jBedTop = this.jTop0;   // the highest row that has held grounds
     this.finesAtPaper = 0;
-    this.groundsLost = 0;
+    this.groundsLost = 0; this.groundsByGas = 0;
     this.bedState(0);
   }
 
@@ -2124,6 +2131,10 @@ class Sim {
     // Grounds: water faster than vCrit lifts them off the bed's surface, in proportion to
     // how much faster it is; what is being carried sinks one cell in h / (settling speed).
     const vCrit = this.erodeSpeed, kErode = this.erosion * kPore * dt * ih;
+    // Bubbles leaving the bed rise through the water at bubbleRise and stir up the grounds in
+    // their wakes. The share of the water they stir goes with the gas flux out of the cell below.
+    const vent = this.vent, vBub = this.bubbleRise, kVent = this.ventStir * this.bulkDensity * h / (this.ventTau * this.bubbleRise);
+    const kBub = vBub > vCrit ? kErode * (vBub - vCrit) : 0;
     const fSettle = Math.min(1, this.groundsSettle * (g / 9.81) * dt * ih), pack = 0.9;
     let nBuf = 0;
     for (let p = this.n - 1; p >= 0; p--) {
@@ -2239,6 +2250,13 @@ class Sim {
       } else {
         let b = c - nx;
         if (speed > vCrit && kErode > 0 && bedMass[b] > 0 && !tip[b]) this._erode(p, b, kErode * (speed - vCrit) * pm[p]);
+        if (kBub > 0 && vent[b] > 0 && bedMass[b] > 0 && !tip[b]) {
+          // Gas flux = vent / ventTau over the cell's top face, gMax / (bulkDensity h).
+          const stir = vent[b] * kVent / gMax[b];
+          const g0 = bedMass[b];
+          this._erode(p, b, kBub * (stir < 1 ? stir : 1) * pm[p]);
+          this.groundsByGas += g0 - bedMass[b];
+        }
         if (!bedCell[b]) b -= nx;
         if (b >= 0 && bedCell[b] && pc[p] < cSat) {
           // Water stirring just above the bed picks up solubles from its surface.
@@ -2514,7 +2532,7 @@ class Sim {
       // the pores, all the gas given off so far and what has left the bed.
       co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6, released: this.gasReleased * 1e6, vented: this.gasVented * 1e6 },
       // Grounds in grams: lying in the bed, being carried by the water, and lost with water that left the scene.
-      grounds: { bed: resting * 1000, afloat: afloat * 1000, lost: this.groundsLost * 1000 },
+      grounds: { bed: resting * 1000, afloat: afloat * 1000, lost: this.groundsLost * 1000, byGas: this.groundsByGas * 1000 },
       tds: ms > 0 ? ss / ms : 0,
       dripperTds: md > 0 ? sd / md : 0,
       ey: dose > 0 ? (ss * 1000) / dose : 0,

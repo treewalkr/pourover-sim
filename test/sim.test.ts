@@ -542,6 +542,22 @@ test('bubbles push water out of the pores, so a fresh bloom stands higher above 
   assert.ok(Math.abs(lost) < 1e-3, `${lost.toFixed(4)} g of water unaccounted for`);
 });
 
+test('gas venting from a fresh bloom stirs up surface grounds, which settle back with none lost', () => {
+  const bloom = (roastDays: number) => {
+    const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays });
+    const auto = new AutoBrew(sim);
+    run(sim, 40, () => auto.update(sim.lastDt));
+    return sim.stats();
+  };
+  const fresh = bloom(3), stale = bloom(60);
+  assert.ok(fresh.grounds.byGas > 0.1, `${fresh.grounds.byGas.toFixed(3)} g lifted by gas from fresh grounds`);
+  assert.ok(stale.grounds.byGas < 0.2 * fresh.grounds.byGas, `${stale.grounds.byGas.toFixed(3)} g lifted by gas from stale grounds, ${fresh.grounds.byGas.toFixed(3)} g from fresh`);
+  for (const s of [fresh, stale]) {
+    const sum = s.grounds.bed + s.grounds.afloat + s.grounds.lost;
+    assert.ok(Math.abs(sum - 15) < 1e-6, `grounds add up to ${sum.toFixed(6)} g`);
+  }
+});
+
 test('fresh grounds dome up during the bloom and settle flat again as the gas leaves', () => {
   // Height of the bed's surface above the paper, over the columns out to 12 mm from the axis.
   const surface = (sim: Sim): number => {
