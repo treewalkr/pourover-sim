@@ -439,8 +439,8 @@ class Renderer {
         e = e < 0 ? 0 : e > 1 ? 1 : e;
         if (e === 0) continue;
         const wt = (w00 * W[k] + w10 * W[k + 1] + w01 * W[k + m] + w11 * W[k + m + 1]) / th;
-        // Grounds full of bubbles froth up paler, as a blooming bed does.
-        const fb = Math.min(1, 1.6 * (w00 * B[k] + w10 * B[k + 1] + w01 * B[k + m] + w11 * B[k + m + 1]) / th);
+        // Grounds full of bubbles froth up paler, as a blooming bed does, but stay darker than dry ones.
+        const fb = Math.min(1, 0.9 * (w00 * B[k] + w10 * B[k + 1] + w01 * B[k + m] + w11 * B[k + m + 1]) / th);
         // A darker skin where the grounds end.
         const skin = 1 - 0.3 * (1 - Math.min(1, Math.max(0, (th - 0.5) / 0.4)));
         const cr = foam(154 + (52 - 154) * wt, 186, fb) * skin, cg = foam(113 + (28 - 113) * wt, 136, fb) * skin, cb = foam(73 + (15 - 73) * wt, 92, fb) * skin;
@@ -551,7 +551,7 @@ class Renderer {
         e = e < 0 ? 0 : e > 1 ? 1 : e;
         if (e === 0) continue;
         const wt = (w00 * W[k] + w10 * W[k + 1] + w01 * W[k + cols] + w11 * W[k + cols + 1]) / th;
-        const fb = Math.min(1, 1.6 * (w00 * B[k] + w10 * B[k + 1] + w01 * B[k + cols] + w11 * B[k + cols + 1]) / th);
+        const fb = Math.min(1, 0.9 * (w00 * B[k] + w10 * B[k + 1] + w01 * B[k + cols] + w11 * B[k + cols + 1]) / th);
         const skin = 1 - 0.3 * (1 - Math.min(1, Math.max(0, (th - 0.5) / 0.4)));
         const o = (row + sx) * 4;
         px[o] = foam(154 + (52 - 154) * wt, 186, fb) * skin; px[o + 1] = foam(113 + (28 - 113) * wt, 136, fb) * skin; px[o + 2] = foam(73 + (15 - 73) * wt, 92, fb) * skin;

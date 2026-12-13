@@ -88,11 +88,11 @@ test("flow through a porous plug follows Darcy's law", () => {
 });
 
 test('dry grounds draw water in at the Lucas–Washburn rate', () => {
-  // No gravity: a slab of water under a column of dry grounds is pulled in by capillary suction alone.
+  // No gravity: a slab of water under a column of dry, gas-free grounds is pulled in by capillary suction alone.
   const R = 15 * mm, y0 = 60 * mm;
   const scene = { width: 24 * mm, height: 150 * mm, sdf(x: number) { return Math.abs(x - 16.5 * mm) - 1.5 * mm; }, inBed(x: number, y: number) { return y >= y0; } };
   const K = 1.2e-10, suction = 200, soak = 0.05;
-  const sim = new Sim(scene, { h: 2 * mm, perm: K, gravity: 0, sigma: 0, ambient: 93, swell: 0, finesShare: 0, absorbRatio: soak, capDry: suction });
+  const sim = new Sim(scene, { h: 2 * mm, perm: K, gravity: 0, sigma: 0, ambient: 93, swell: 0, finesShare: 0, co2Fresh: 0, absorbRatio: soak, capDry: suction });
   sim.fillRect(0, 30 * mm, R, y0);
   const m0 = mass(sim);
   // Room for water in a unit of bed: the pores, plus what the grounds soak up.
@@ -491,4 +491,34 @@ test('darker roasts fill a taller bed, hold more gas and give up their solubles 
   assert.ok(dark.depth > 1.05 * nordic.depth, `bed ${(nordic.depth * 1000).toFixed(1)} mm Nordic, ${(dark.depth * 1000).toFixed(1)} mm dark`);
   assert.ok(dark.co2 > 1.5 * nordic.co2, `CO₂ ${nordic.co2.toFixed(0)} mg Nordic, ${dark.co2.toFixed(0)} mg dark`);
   assert.ok(dark.taken > 1.2 * nordic.taken, `after 50 s ${(nordic.taken * 100).toFixed(1)} % of the solubles out of Nordic, ${(dark.taken * 100).toFixed(1)} % out of dark`);
+});
+
+test('bubbles rise through the bed and leave only through its top, and no gas goes missing', () => {
+  const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays: 3 });
+  const auto = new AutoBrew(sim);
+  let atTop = 0, inside = 0, worst = 0;
+  const up = sim.nx, prev = new Float32Array(sim.vent.length);
+  run(sim, 30, () => {
+    // The step just taken: new gas out of each cell is its vent less what it was, decayed.
+    const fd = Math.exp(-sim.lastDt / sim.ventTau);
+    for (let n = 0; n < sim.nBed; n++) {
+      const c = sim.bedList[n], dv = sim.vent[c] - prev[c] * fd;
+      if (dv > 0) { if (sim.bedCell[c + up]) inside += dv; else atTop += dv; }
+    }
+    prev.set(sim.vent);
+    auto.update(sim.lastDt);
+    const s = sim.stats().co2;
+    worst = Math.max(worst, Math.abs(s.released - s.bubbles - s.vented) / Math.max(1e-9, s.released));
+  });
+  assert.ok(worst < 1e-9, `gas given off and gas accounted for differ by ${worst}`);
+  assert.ok(atTop > 0 && inside < 0.01 * atTop, `${(inside * 1e6).toFixed(3)} mL left from inside the bed, ${(atTop * 1e6).toFixed(1)} mL from its top`);
+  // Gas from below passes through the upper half on its way out, so that half holds more of it.
+  let lo = 0, nl = 0, hi = 0, nh = 0;
+  const mid = (sim.jLow + sim.jBedTop) / 2;
+  for (let n = 0; n < sim.nBed; n++) {
+    const c = sim.bedList[n];
+    if (!sim.bedCell[c]) continue;
+    if (Math.floor(c / sim.nx) < mid) { lo += sim.bub[c]; nl++; } else { hi += sim.bub[c]; nh++; }
+  }
+  assert.ok(hi / nh > lo / nl, `bubble share ${(lo / nl).toFixed(3)} below the middle, ${(hi / nh).toFixed(3)} above`);
 });
