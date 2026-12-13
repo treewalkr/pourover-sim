@@ -459,8 +459,8 @@ test('a finer grind drains more slowly and extracts more', () => {
 
 test('fresh grounds bubble through the bloom, drain more slowly, and keep a slow trickle of gas after it', () => {
   const bloom = (roastDays: number) => {
-    // No clumps: dry pockets soak up less and let more through, which is not what this is about.
-    const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays, clumps: 0 });
+    // No clumps or cracks: dry pockets soak up less and cracks let water through, which is not what this is about.
+    const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays, clumps: 0, cracks: 0 });
     const auto = new AutoBrew(sim);
     let peak = 0, at20 = 0;
     run(sim, 40, () => {
@@ -593,6 +593,36 @@ test('fresh grounds clump into dry pockets that the bloom misses and later pours
     const lost = s.poured - s.inDripper - s.inServer - s.absorbed - s.spilled;
     assert.ok(Math.abs(lost) < 1e-3, `${lost.toFixed(4)} g of water unaccounted for`);
   }
+});
+
+test('gas forced out of a fresh bloom cracks the bed, later pours channel through the cracks and extract less, and the cracks close', () => {
+  const brew = (roastDays: number, cracks: number, full: boolean) => {
+    // No clumps: their dry pockets change the bloom's gas, which is not what this is about.
+    const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays, cracks, clumps: 0 });
+    const auto = new AutoBrew(sim);
+    let peak = 0, atPour = 0, last = 0, next = 0;
+    while (sim.time < (full ? 300 : 20) && !auto.done) {
+      const dt = sim.suggestDt();
+      auto.update(dt); sim.step(dt);
+      if (sim.time >= next) {
+        next += 0.5;
+        const s = sim.stats();
+        auto.observe(s, sim.time - last); last = sim.time;
+        if (s.crack > peak) peak = s.crack;
+        if (!atPour && s.poured > 46) atPour = s.crack;
+      }
+    }
+    return { peak, atPour, s: sim.stats() };
+  };
+  const fresh = brew(3, 0.5, true), smooth = brew(3, 0, true), stale = brew(60, 0.5, false);
+  assert.ok(fresh.peak > 0.05, `fresh bed ${(fresh.peak * 100).toFixed(1)} % cracked at most`);
+  assert.ok(stale.peak < 0.1 * fresh.peak, `stale bed ${(stale.peak * 100).toFixed(2)} % cracked at most`);
+  // The cracks outlast the bloom, into the first pour, and close by the end.
+  assert.ok(fresh.atPour > 0.3 * fresh.peak, `${(fresh.atPour * 100).toFixed(1)} % cracked at the first pour`);
+  assert.ok(fresh.s.crack < 0.15 * fresh.peak, `${(fresh.s.crack * 100).toFixed(2)} % cracked at the end`);
+  assert.ok(fresh.s.ey < smooth.s.ey - 0.002, `EY ${(fresh.s.ey * 100).toFixed(2)} % cracked, ${(smooth.s.ey * 100).toFixed(2)} % not`);
+  const lost = fresh.s.poured - fresh.s.inDripper - fresh.s.inServer - fresh.s.absorbed - fresh.s.spilled;
+  assert.ok(Math.abs(lost) < 1e-3, `${lost.toFixed(4)} g of water unaccounted for`);
 });
 
 test('fresh grounds dome up during the bloom and settle flat again as the gas leaves', () => {

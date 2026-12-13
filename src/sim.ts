@@ -217,6 +217,10 @@ export interface SimOptions {
   clumps?: number;
   /** × longer a clump takes to wet. */
   clumpSlow?: number;
+  /** How readily venting gas cracks the grounds it passes through, per pore volume of bubbles; 0 for no cracks. */
+  cracks?: number;
+  /** s for a crack to close up. */
+  crackHeal?: number;
   /** Water a venting bubble's wake stirs, × the bubble's volume; 0 turns venting erosion off. */
   ventStir?: number;
   /** Seconds for froth to pop on standing water, and on bare grounds. */
@@ -555,6 +559,10 @@ class Sim {
   declare clump: Uint8Array;
   declare clumps: number;
   declare clumpSlow: number;
+  declare crack: Float32Array;
+  declare cracks: number;
+  declare crackHeal: number;
+  declare crackPerm: number;
   declare frothTop: Int32Array;
   declare frothTau: number;
   declare frothTauDry: number;
@@ -721,6 +729,12 @@ class Sim {
     // runs past without soaking, so the bloom leaves them dry. The gas is what keeps water out, so the share follows it (set by eye).
     this.clumps = opt.clumps ?? 0.15;  // share of the bed in clumps, for just-roasted medium grounds
     this.clumpSlow = opt.clumpSlow ?? 1000;              // × longer a clump takes to wet
+    // Gas forced through pores already full of bubbles cracks the bed open, and the cracks close
+    // again as the grounds swell and settle. Water channels through them (set by eye). Bubbles are
+    // not let through them any faster: that would vent the bloom before it could dome.
+    this.cracks = opt.cracks ?? 0.5;     // crack opened per pore volume of bubbles forced through a full cell
+    this.crackHeal = opt.crackHeal ?? 60; // s for a crack to close
+    this.crackPerm = 5;                  // × the bed's permeability through a fully cracked cell, less one
     this.bubbleRise = 0.2;             // m/s, a millimetre bubble rising through water (Clift, Grace & Weber 1978)
     this.ventStir = opt.ventStir ?? 5; // water stirred by a bubble's wake, × its volume (set by eye; 0: venting lifts nothing)
     this.frothTau = opt.frothTau ?? 8; // s for froth on standing water to pop (set by eye)
@@ -824,6 +838,7 @@ class Sim {
     this.tip = new Uint8Array(N);        // cells just above the paper, where fines collect
     this.gas = new Float64Array(N);      // kg of CO₂ still in the grounds
     this.clump = new Uint8Array(N);      // 1 where the grounds are clumped and slow to wet
+    this.crack = new Float32Array(N);    // how cracked the grounds are, 0 to 1
     this.bub = new Float32Array(N);      // share of the pore space taken by bubbles
     this.gasV = new Float64Array(N);     // m³ of bubbles in the pores
     this.vent = new Float32Array(N);     // m³ of gas that has left through the top of the cell, decaying over ventTau
@@ -978,7 +993,7 @@ class Sim {
     const co2 = this.co2PerKg();
     this.gasStart = 0;
     for (let c = 0; c < N; c++) { this.gas[c] = co2 * this.bedMass0[c]; this.gasStart += this.gas[c]; }
-    this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0);
+    this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0); this.crack.fill(0);
     // The same pockets every run: a hash of the cell, against a share that falls as the gas goes.
     const share = this.clumps * Math.min(1, co2 / this.roastBase.co2Fresh);
     for (let c = 0; c < this.clump.length; c++) this.clump[c] = ((Math.imul(c + 1, 2654435761) >>> 0) / 4294967296) < share ? 1 : 0;
@@ -1482,6 +1497,7 @@ class Sim {
     const clog = this.clogFactor();
     const gasK = dt / this.gasTau, slowK = dt / this.gasSlowTau, slowKg = this.gasSlow * this.co2PerKg(), arrK = this.extractEa / 8.314, arrRef = 1 / (this.refTemp + 273.15);
     const vBed = 1 / this.bulkDensity, bMax = this.bubbleMax;
+    const crack = this.crack, heal = Math.exp(-dt / this.crackHeal), cp = this.crackPerm;
     let nBed = 0, top = this.jLow;
     const jTop = Math.min(ny - 1, this.jBedTop);
     for (let j = this.jLow; j <= jTop; j++) {
@@ -1510,7 +1526,8 @@ class Sim {
         if (sg > 0) { const pe = phi * (1 - this.gasPush * sg); por[c] = pe; ipor[c] = 1 / pe; }
         // Water's relative permeability falls as the cube of its share of the pores.
         const kr = (1 - sg) * (1 - sg) * (1 - sg);
-        visc[c] = waterViscosity(bedT[c]) * ref * a * a * a * b * b * (tip[c] ? clog : 1) / kr;
+        visc[c] = waterViscosity(bedT[c]) * ref * a * a * a * b * b * (tip[c] ? clog : 1) / (kr * (1 + cp * crack[c]));
+        crack[c] *= heal;
         if (th >= 0.5) {
           bedCell[c] = 1;
           // The fill reading wanders by a tenth or so in a full bed, so only clearly emptier cells count.
@@ -1555,12 +1572,14 @@ class Sim {
     const { bedMass, gMax, gasV } = this, up = this.nx;
     const room0 = this.bubbleMax * this.porosity / this.bulkDensity;
     let last = c;
+    this._crack(c, v);
     for (let a = c + up; a < gMax.length && gMax[a] > 0 && bedMass[a] >= 0.5 * gMax[a]; a += up) {
       last = a;
       const room = room0 * gMax[a] - gasV[a];
       if (room <= 0) continue;
       if (v <= room) { gasV[a] += v; return; }
       gasV[a] += room; v -= room;
+      this._crack(a, v);
     }
     this.gasVented += v; this.vent[last] += v; this._froth(last, v);
   }
@@ -1591,6 +1610,17 @@ class Sim {
       }
       gasV[c] = gv - mv;
     }
+  }
+
+  /**
+   * Bubbles of volume v forced out of packed cell c, whose pores are already full of them,
+   * push the grounds apart: a crack opens. Bubbles that find room as they go crack nothing.
+   */
+  _crack(c: number, v: number): void {
+    const { gMax, bedMass, crack } = this;
+    if (!(v > 0) || !(bedMass[c] >= 0.5 * gMax[c])) return;
+    const q = v * this.bulkDensity / (this.bubbleMax * this.porosity * gMax[c]);
+    crack[c] += (1 - crack[c]) * (1 - Math.exp(-this.cracks * q));
   }
 
   /**
@@ -1675,10 +1705,12 @@ class Sim {
     const x = m / G, w = x * soaked[a], so = x * sol[a], f = x * fines[a];
     const cb = bedMass[b] * cCoffee + soaked[b] * cw, ca = m * cCoffee + w * cw;
     bedT[b] = (cb * bedT[b] + ca * bedT[a]) / (cb + ca);
+    // The bed shifts as a whole, cracks and all.
+    this.crack[b] = (bedMass[b] * this.crack[b] + m * this.crack[a]) / (bedMass[b] + m);
     bedMass[b] += m; soaked[b] += w; sol[b] += so; fines[b] += f;
     const gas = this.gas, gx = x * gas[a];
     gas[b] += gx;
-    if (m === G) { bedMass[a] = 0; soaked[a] = 0; sol[a] = 0; fines[a] = 0; gas[a] = 0; this.bub[a] = 0; this._ventAll(a); }
+    if (m === G) { bedMass[a] = 0; soaked[a] = 0; sol[a] = 0; fines[a] = 0; gas[a] = 0; this.bub[a] = 0; this.crack[a] = 0; this._ventAll(a); }
     else { bedMass[a] = G - m; soaked[a] -= w; sol[a] -= so; fines[a] -= f; gas[a] -= gx; }
   }
 
@@ -1698,6 +1730,8 @@ class Sim {
         const x = last || g <= room ? 1 : room / g, m = g * x, w = a * x, so = s * x;
         const cb = bedMass[k] * cCoffee + soaked[k] * cw, ca = m * cCoffee + w * cw;
         bedT[k] = (cb * bedT[k] + ca * T) / (cb + ca);
+        // Grounds settling out of the water are loose and fill in the cracks they land in.
+        this.crack[k] *= bedMass[k] / (bedMass[k] + m);
         bedMass[k] += m; soaked[k] += w; sol[k] += so;
         g -= m; a -= w; s -= so;
         const j = (k / nx) | 0;
@@ -1721,7 +1755,7 @@ class Sim {
     const cp = pm[p] * cw + pg[p] * cCoffee + pga[p] * cw, ca = m * cCoffee + w * cw;
     pT[p] = (cp * pT[p] + ca * bedT[b]) / (cp + ca);
     // Grounds stirred up into the water lose what gas they had left.
-    if (m === G) { bedMass[b] = 0; soaked[b] = 0; sol[b] = 0; fines[b] = 0; this.gas[b] = 0; this.bub[b] = 0; this._ventAll(b); }
+    if (m === G) { bedMass[b] = 0; soaked[b] = 0; sol[b] = 0; fines[b] = 0; this.gas[b] = 0; this.bub[b] = 0; this.crack[b] = 0; this._ventAll(b); }
     else { bedMass[b] = G - m; soaked[b] -= w; sol[b] -= so; fines[b] -= f; this.gas[b] *= 1 - x; }
     // Being stirred up shakes the loose fines out into the water.
     pg[p] += m; pga[p] += w; pgs[p] += so; pf[p] += f / pm[p];
@@ -2553,7 +2587,7 @@ class Sim {
       if (bedCell[((px[p] * ih) | 0) + ((py[p] * ih) | 0) * nx]) mb += m;
       if (r === 0) { md += m; sd += pc[p] * m; td += pT[p] * m; } else if (r === 1) { ms += m; ss += pc[p] * m; ts += pT[p] * m; } else msp += m;
     }
-    let dryM = 0, bedC = 0, heatBed = 0, loose = 0, loose0 = 0, resting = 0, gasLeft = 0, bubbles = 0;
+    let crackM = 0, dryM = 0, bedC = 0, heatBed = 0, loose = 0, loose0 = 0, resting = 0, gasLeft = 0, bubbles = 0;
     for (let c = this.jLow * nx; c < nx * ny; c++) {
       loose0 += this.fines0[c];
       const G = this.bedMass[c];
@@ -2561,6 +2595,7 @@ class Sim {
       gasLeft += this.gas[c];
       const wetC = this.absorbRatio > 0 ? this.soaked[c] / (this.absorbRatio * G) : 1;
       if (wetC < 1) dryM += G * (1 - wetC);
+      crackM += G * this.crack[c];
       bubbles += this.gasV[c];
       const cb = G * cCoffee + this.soaked[c] * cw;
       bedC += cb; heatBed += cb * this.bedT[c];
@@ -2588,6 +2623,7 @@ class Sim {
       co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6, released: this.gasReleased * 1e6, vented: this.gasVented * 1e6, froth: frothMax * 1000 },
       // Grounds in grams: lying in the bed, being carried by the water, and lost with water that left the scene.
       dry: resting > 0 ? dryM / resting : 0, // share of the grounds still dry
+      crack: resting > 0 ? crackM / resting : 0, // how cracked the bed is, by mass, 0 to 1
       grounds: { bed: resting * 1000, afloat: afloat * 1000, lost: this.groundsLost * 1000, byGas: this.groundsByGas * 1000 },
       tds: ms > 0 ? ss / ms : 0,
       dripperTds: md > 0 ? sd / md : 0,

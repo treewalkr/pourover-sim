@@ -19,6 +19,17 @@ const is3D = (s: AnySim): s is Sim3D => s.is3D === true;
 /** A 2D context, which a canvas only fails to give once it has another kind. */
 /** A colour channel blended a share `f` of the way towards the froth of a blooming bed. */
 const foam = (v: number, froth: number, f: number): number => v + (froth - v) * f;
+/**
+ * Where a crack runs, at (x, y) in cells: thin wavy lines a couple of cells apart that
+ * break off here and there, 1 on a line and 0 between. Seed gives each side its own.
+ */
+const streak = (x: number, y: number, seed: number): number => {
+  const u = 0.45 * x + 0.35 * Math.sin(0.9 * y + seed) + 0.2 * Math.sin(2.3 * y + 1.7 * seed);
+  const d = Math.abs(u - Math.floor(u) - 0.5);
+  if (d > 0.11) return 0;
+  const on = 0.5 + 0.5 * Math.sin(0.55 * y + 2.1 * Math.floor(u) + seed);
+  return (1 - d / 0.11) * (on > 0.35 ? 1 : on / 0.35);
+};
 
 function ctx2d(c: HTMLCanvasElement): CanvasRenderingContext2D {
   const ctx = c.getContext('2d');
@@ -188,7 +199,7 @@ class Renderer {
   fw = 2; fh = 2;
   pbuf?: Float32Array;
   // Scratch for the bed picture and the view from above.
-  bedA?: Float32Array; bedW?: Float32Array; bedB?: Float32Array;
+  bedA?: Float32Array; bedW?: Float32Array; bedB?: Float32Array; bedK?: Float32Array;
   topM?: Float32Array; topC?: Float32Array; topBed?: Float32Array; topWet?: Float32Array;
   topImg?: HTMLCanvasElement; topData?: ImageData;
   _lastScene?: AnySim;
@@ -409,15 +420,15 @@ class Renderer {
     const yTop = Math.min((j1 + 1) * h, cone.yTop), rTop = scene.coneRadius(yTop);
     const m = Math.min(nx - pad - 1, Math.ceil(rTop / h) + 2), hh = j1 - j0 + 1;
     // Grounds and their wetness in the half the solver holds, carried past the paper so the smoothed rim does not fade out.
-    if (!this.bedA || !this.bedW || !this.bedB || this.bedA.length < m * hh) { this.bedA = new Float32Array(m * hh); this.bedW = new Float32Array(m * hh); this.bedB = new Float32Array(m * hh); }
-    const A = this.bedA, W = this.bedW, B = this.bedB;
+    if (!this.bedA || !this.bedW || !this.bedB || !this.bedK || this.bedA.length < m * hh) { this.bedA = new Float32Array(m * hh); this.bedW = new Float32Array(m * hh); this.bedB = new Float32Array(m * hh); this.bedK = new Float32Array(m * hh); }
+    const A = this.bedA, W = this.bedW, B = this.bedB, Kc = this.bedK, crack = sim.crack;
     for (let j = j0; j <= j1; j++) {
       const jj = Math.max(j, sim.jLow);
       let last = -1;
       for (let i = pad; i < pad + m && gMax[i + jj * nx] > 0; i++) last = i;
       for (let i = 0; i < m; i++) {
         const c = Math.min(pad + i, last) + jj * nx, t = last < 0 ? 0 : Math.min(1, theta[c]);
-        A[i + (j - j0) * m] = t; W[i + (j - j0) * m] = last < 0 ? 0 : t * Math.min(1, wet[c]); B[i + (j - j0) * m] = last < 0 ? 0 : t * bub[c];
+        A[i + (j - j0) * m] = t; W[i + (j - j0) * m] = last < 0 ? 0 : t * Math.min(1, wet[c]); B[i + (j - j0) * m] = last < 0 ? 0 : t * bub[c]; Kc[i + (j - j0) * m] = last < 0 ? 0 : t * crack[c];
       }
     }
     // A few pixels per cell, interpolated: the solver's cells would show as steps otherwise.
@@ -445,9 +456,12 @@ class Renderer {
         const skin = 1 - 0.3 * (1 - Math.min(1, Math.max(0, (th - 0.5) / 0.4)));
         const cr = foam(154 + (52 - 154) * wt, 186, fb) * skin, cg = foam(113 + (28 - 113) * wt, 136, fb) * skin, cb = foam(73 + (15 - 73) * wt, 92, fb) * skin;
         const al = Math.round(255 * e * e * (3 - 2 * e));
-        for (const ii of [m * K + sx, m * K - 1 - sx]) {
-          const o = (row + ii) * 4;
-          px[o] = cr; px[o + 1] = cg; px[o + 2] = cb; px[o + 3] = al;
+        // Cracks the gas has opened show as dark streaks, different on each side of the axis.
+        const ck = Math.min(1, 1.5 * (w00 * Kc[k] + w10 * Kc[k + 1] + w01 * Kc[k + m] + w11 * Kc[k + m + 1]) / th);
+        for (let t = 0; t < 2; t++) {
+          const ii = t ? m * K - 1 - sx : m * K + sx, o = (row + ii) * 4;
+          const dk = ck > 0.02 ? 1 - 0.7 * ck * streak(sx / K, fy, 3.7 * t) : 1;
+          px[o] = cr * dk; px[o + 1] = cg * dk; px[o + 2] = cb * dk; px[o + 3] = al;
         }
       }
     }
@@ -584,8 +598,8 @@ class Renderer {
     const j0 = Math.max(0, sim.jLow - 1), j1 = Math.min(sim.ny - 1, sim.jBedTop + 2);
     const yTop = Math.min(sim.oy + (j1 + 1) * h, cone.yTop), rTop = scene.coneRadius(yTop);
     const m = Math.min(ic - 1, Math.ceil(rTop / h) + 2), cols = 2 * m + 1, hh = j1 - j0 + 1;
-    if (!this.bedA || !this.bedW || !this.bedB || this.bedA.length < cols * hh) { this.bedA = new Float32Array(cols * hh); this.bedW = new Float32Array(cols * hh); this.bedB = new Float32Array(cols * hh); }
-    const A = this.bedA, W = this.bedW, B = this.bedB;
+    if (!this.bedA || !this.bedW || !this.bedB || !this.bedK || this.bedA.length < cols * hh) { this.bedA = new Float32Array(cols * hh); this.bedW = new Float32Array(cols * hh); this.bedB = new Float32Array(cols * hh); this.bedK = new Float32Array(cols * hh); }
+    const A = this.bedA, W = this.bedW, B = this.bedB, Kc = this.bedK, crack = sim.crack;
     for (let j = j0; j <= j1; j++) {
       const jj = Math.max(j, sim.jLow), row = jj * sy + base;
       // The run of cells that can hold grounds, carried past the paper so the smoothed rim does not fade out.
@@ -593,7 +607,7 @@ class Renderer {
       if (gMax[ic + row] > 0) { lo = ic; while (lo > ic - m && gMax[lo - 1 + row] > 0) lo--; while (hi < ic + m && gMax[hi + 1 + row] > 0) hi++; }
       for (let a = 0; a < cols; a++) {
         const c = Math.min(Math.max(ic - m + a, lo), hi) + row, t = hi < lo ? 0 : Math.min(1, theta[c]);
-        A[a + (j - j0) * cols] = t; W[a + (j - j0) * cols] = hi < lo ? 0 : t * Math.min(1, wet[c]); B[a + (j - j0) * cols] = hi < lo ? 0 : t * bub[c];
+        A[a + (j - j0) * cols] = t; W[a + (j - j0) * cols] = hi < lo ? 0 : t * Math.min(1, wet[c]); B[a + (j - j0) * cols] = hi < lo ? 0 : t * bub[c]; Kc[a + (j - j0) * cols] = hi < lo ? 0 : t * crack[c];
       }
     }
     const w = cols * K, hp = hh * K;
@@ -617,7 +631,9 @@ class Renderer {
         const fb = Math.min(1, 0.9 * (w00 * B[k] + w10 * B[k + 1] + w01 * B[k + cols] + w11 * B[k + cols + 1]) / th);
         const skin = 1 - 0.3 * (1 - Math.min(1, Math.max(0, (th - 0.5) / 0.4)));
         const o = (row + sx) * 4;
-        px[o] = foam(154 + (52 - 154) * wt, 186, fb) * skin; px[o + 1] = foam(113 + (28 - 113) * wt, 136, fb) * skin; px[o + 2] = foam(73 + (15 - 73) * wt, 92, fb) * skin;
+        const ck = Math.min(1, 1.5 * (w00 * Kc[k] + w10 * Kc[k + 1] + w01 * Kc[k + cols] + w11 * Kc[k + cols + 1]) / th);
+        const dk = skin * (ck > 0.02 ? 1 - 0.7 * ck * streak(sx / K, fy, 0) : 1);
+        px[o] = foam(154 + (52 - 154) * wt, 186, fb) * dk; px[o + 1] = foam(113 + (28 - 113) * wt, 136, fb) * dk; px[o + 2] = foam(73 + (15 - 73) * wt, 92, fb) * dk;
         px[o + 3] = Math.round(255 * e * e * (3 - 2 * e));
       }
     }
@@ -763,10 +779,10 @@ class Renderer {
     const data = topData.data, bedTop = scene.bedTop();
     for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
       const a = i + k * nx, o = a * 4, col = i + k * sz;
-      let t = 0, top = -1;
+      let t = 0, top = -1, ck = 0;
       for (let j = sim.jLow; j <= sim.jBedTop + 2 && j < sim.ny; j++) {
         const c = col + j * sy;
-        if (gMax[c] > 0 && theta[c] > 0.02) { t += Math.min(1, theta[c]); top = c; }
+        if (gMax[c] > 0 && theta[c] > 0.02) { t += Math.min(1, theta[c]); top = c; if (sim.crack[c] > ck) ck = sim.crack[c]; }
       }
       const x = (i + 0.5) * h - sim.xoff, z = (k + 0.5) * h - sim.zoff, r = Math.sqrt(x * x + z * z);
       const wall = cone.yOut + Math.max(0, r - cone.rOut) / cone.tan; // height of the paper at this radius
@@ -788,6 +804,12 @@ class Renderer {
       if (ft > 0.05e-3) {
         const hsh = (((a + 1) * 2654435761) >>> 0) / 4294967296, al = (1 - Math.exp(-ft / 1e-3)) * (0.55 + 0.45 * hsh);
         R += (236 - R) * al; G += (220 - G) * al; Bl += (192 - Bl) * al;
+      }
+      // Where the gas has cracked the bed, it breaks through the top dark.
+      if (ck > 0.05) {
+        let x = Math.imul(a + 7, 0x9e3779b1); x ^= x >>> 15; x = Math.imul(x, 0x85ebca77); x ^= x >>> 13;
+        const hsh = (x >>> 0) / 4294967296, al = Math.min(1, 2.5 * ck) * (hsh < 0.5 ? 0.85 : 0.3);
+        R += (40 - R) * al; G += (24 - G) * al; Bl += (14 - Bl) * al;
       }
       data[o] = R; data[o + 1] = G; data[o + 2] = Bl; data[o + 3] = 255;
     }
