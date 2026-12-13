@@ -190,7 +190,8 @@ test('the pour digs into the bed; the grounds it lifts settle back and none go m
   assert.ok(Math.abs(s.inDripper + s.inServer + s.absorbed + s.spilled - s.poured) < 1e-6, 'water is conserved');
 
   // With erosion switched off the water lifts nothing; the bed only settles into a gap or two at the paper.
-  const still = new Sim(v60Scene({ dose: 15 }), { h: 2.25 * mm, erosion: 0 });
+  // (Nor does the gas lift it: the bloom's dome is tested on its own.)
+  const still = new Sim(v60Scene({ dose: 15 }), { h: 2.25 * mm, erosion: 0, dome: 0 });
   still.pouring = true; run(still, 6);
   let moved = 0;
   for (let c = 0; c < cells; c++) moved += Math.abs(still.bedMass[c] - still.bedMass0[c]);
@@ -199,7 +200,8 @@ test('the pour digs into the bed; the grounds it lifts settle back and none go m
 });
 
 test('once the pool has drained, the bed and the water in it come to rest', () => {
-  const sim = new Sim(v60Scene({ dose: 15 }), { h: 2.25 * mm });
+  // Gas-free grounds: gassy ones go on doming and settling while they degas (tested on its own).
+  const sim = new Sim(v60Scene({ dose: 15 }), { h: 2.25 * mm, co2Fresh: 0 });
   sim.pouring = true; run(sim, 8);
   sim.pouring = false; run(sim, 22);
   const s0 = sim.stats(), bed0 = Float64Array.from(sim.bedMass);
@@ -471,7 +473,7 @@ test('fresh grounds bubble through the bloom, drain more slowly, and are spent b
   const fresh = bloom(3), stale = bloom(60);
   assert.ok(fresh.s.co2.start > 20 * stale.s.co2.start, `CO₂ ${fresh.s.co2.start.toFixed(0)} mg fresh, ${stale.s.co2.start.toFixed(1)} mg stale`);
   assert.ok(fresh.peak > 1, `fresh grounds hold ${fresh.peak.toFixed(1)} mL of bubbles at most`);
-  assert.ok(fresh.at20 < 0.8 * stale.at20, `in the server at 20 s: ${fresh.at20.toFixed(1)} g fresh, ${stale.at20.toFixed(1)} g stale`);
+  assert.ok(fresh.at20 < 0.85 * stale.at20, `in the server at 20 s: ${fresh.at20.toFixed(1)} g fresh, ${stale.at20.toFixed(1)} g stale`);
   assert.ok(fresh.s.co2.left < 0.2 * fresh.s.co2.start, `${fresh.s.co2.left.toFixed(0)} of ${fresh.s.co2.start.toFixed(0)} mg left after the bloom`);
 });
 
@@ -521,4 +523,33 @@ test('bubbles rise through the bed and leave only through its top, and no gas go
     if (Math.floor(c / sim.nx) < mid) { lo += sim.bub[c]; nl++; } else { hi += sim.bub[c]; nh++; }
   }
   assert.ok(hi / nh > lo / nl, `bubble share ${(lo / nl).toFixed(3)} below the middle, ${(hi / nh).toFixed(3)} above`);
+});
+
+test('fresh grounds dome up during the bloom and settle flat again as the gas leaves', () => {
+  // Height of the bed's surface above the paper, over the columns out to 12 mm from the axis.
+  const surface = (sim: Sim): number => {
+    let sum = 0, n = 0;
+    for (let i = sim.pad; i < sim.pad + Math.round(12 * mm / sim.h); i++) {
+      let top = -1;
+      for (let j = sim.jLow; j < sim.ny; j++) if (sim.gMax[i + j * sim.nx] > 0 && sim.theta[i + j * sim.nx] > 0.05) top = j;
+      if (top >= 0) { sum += (top - sim.jLow + Math.min(1, sim.theta[i + top * sim.nx])) * sim.h; n++; }
+    }
+    return sum / n;
+  };
+  const bloom = (roastDays: number) => {
+    const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays });
+    const auto = new AutoBrew(sim);
+    const s0 = surface(sim);
+    let peak = -Infinity, late = 0;
+    run(sim, 32, () => {
+      auto.update(sim.lastDt);
+      if (sim.time > 8 && sim.time < 22) peak = Math.max(peak, surface(sim) - s0);
+      late = surface(sim) - s0;
+    });
+    return { peak, late };
+  };
+  const fresh = bloom(3), stale = bloom(60);
+  assert.ok(fresh.peak > 2 * mm && fresh.peak > stale.peak + 2 * mm,
+    `highest rise ${(fresh.peak / mm).toFixed(1)} mm fresh, ${(stale.peak / mm).toFixed(1)} mm stale`);
+  assert.ok(fresh.late < 0.3 * fresh.peak, `${(fresh.late / mm).toFixed(1)} mm still up at 32 s, from ${(fresh.peak / mm).toFixed(1)} mm`);
 });

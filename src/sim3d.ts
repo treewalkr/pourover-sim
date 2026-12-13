@@ -75,6 +75,8 @@ export interface Sim3DOptions {
   roastDays?: number; co2Fresh?: number; gasTau?: number;
   /** Roast level (default medium; see ROASTS in sim.ts). */
   roast?: RoastLevel;
+  /** How much of their own volume bubbles push the grounds apart by (see sim.ts). */
+  dome?: number;
   dripperC?: number; serverC?: number; flow?: number;
   /** Use the WebAssembly loops when they are available (default true). */
   kernels?: boolean;
@@ -272,6 +274,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
   declare gasTau: number;
   declare gasRise: number;
   declare ventTau: number;
+  declare dome: number;
+  declare domeFree: number;
   declare bubbleMax: number;
   declare bodies: Body[];
   declare kx: number;
@@ -512,6 +516,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.gasTau = opt.gasTau ?? 12;
     this.gasRise = 0.003;
     this.ventTau = 0.5;
+    this.dome = opt.dome ?? 1;
+    this.domeFree = 0.1;
     this.bubbleMax = 0.5;
     this.roastBase = { kEx: this.kEx, co2Fresh: this.co2Fresh, finesShare: this.finesShare };
     applyRoast(this, opt.roast ?? 'medium');
@@ -1191,16 +1197,33 @@ class Sim3D<S extends Scene3D = Scene3D> {
 
   /** Grounds with nothing under them drop, and grounds standing steeper than 45° slip down to the side. */
   settleBed(dt: number): void {
-    const { sy, sz, bedList, bedMass, gMax, conn } = this;
+    const { sy, sz, bedList, bedMass, gMax, conn, gasV, tip } = this;
     const k = this.g / 9.81;
     const fall = Math.min(1, this.groundsFall * k * dt * this.ih), slide = Math.min(1, this.groundsSlide * k * dt * this.ih);
     const rot = this.steps & 3;
+    // Bubbles small enough to sit in the pores leave the grounds be. Past domeFree of the pore
+    // space they push the grounds apart, so the cell holds fewer of them than when packed;
+    // what no longer fits is pushed up into the cell above. Top rows first.
+    const kb = this.dome * this.bulkDensity, free = this.domeFree * this.porosity / this.bulkDensity;
+    const cap = (c: number): number => {
+      const x = gasV[c] - free * gMax[c];
+      if (!(x > 0)) return gMax[c];
+      const m = gMax[c] - kb * x, lo = 0.5 * gMax[c];
+      return m > lo ? m : lo;
+    };
+    if (kb > 0) {
+      for (let n = this.nBed - 1; n >= 0; n--) {
+        const c = bedList[n], over = bedMass[c] - cap(c), a = c + sy;
+        // Grounds in the point of the paper are wedged there.
+        if (over > 1e-6 * gMax[c] && !tip[c] && (conn[c] & 8) && gMax[a] > 0) this._moveGrounds(c, a, Math.min(over, gMax[c] * fall));
+      }
+    }
     for (let n = 0; n < this.nBed; n++) {
       const c = bedList[n], G = bedMass[c];
       if (!(G > 0)) continue;
       const d = c - sy;
-      if ((conn[c] & 4) && gMax[d] - bedMass[d] > 1e-6 * gMax[d]) {
-        this._moveGrounds(c, d, Math.min(G, gMax[c] * fall, gMax[d] - bedMass[d]));
+      if ((conn[c] & 4) && cap(d) - bedMass[d] > 1e-6 * gMax[d]) {
+        this._moveGrounds(c, d, Math.min(G, gMax[c] * fall, cap(d) - bedMass[d]));
         continue;
       }
       for (let t = 0; t < 4; t++) {
@@ -1208,7 +1231,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
         const sd = c + (dir === 0 ? -1 : dir === 1 ? 1 : dir === 2 ? -sz : sz), e = sd - sy;
         const bit = dir === 0 ? 1 : dir === 1 ? 2 : dir === 2 ? 16 : 32;
         if (!(conn[c] & bit) || !(conn[sd] & 4) || bedMass[sd] >= 0.5 * gMax[sd]) continue;
-        const room = gMax[e] - bedMass[e];
+        const room = cap(e) - bedMass[e];
         if (room > 1e-6 * gMax[e]) { this._moveGrounds(c, e, Math.min(G, gMax[c] * slide, room)); break; }
       }
     }

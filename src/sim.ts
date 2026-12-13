@@ -205,6 +205,8 @@ export interface SimOptions {
   gasTau?: number;
   /** Roast level (default medium). Set the scene's dose for its density first. */
   roast?: RoastLevel;
+  /** Share of their own volume by which bubbles push the grounds apart: the bloom's dome (0: none). */
+  dome?: number;
   dripperC?: number;
   serverC?: number;
   flow?: number;
@@ -448,6 +450,8 @@ class Sim {
   declare gasTau: number;
   declare gasRise: number;
   declare ventTau: number;
+  declare dome: number;
+  declare domeFree: number;
   declare bubbleMax: number;
   declare bodies: Body[];
   declare kx: number;
@@ -680,6 +684,8 @@ class Sim {
     this.gasTau = opt.gasTau ?? 12;    // s for wet grounds to give off their gas, at refTemp
     this.gasRise = 0.003;              // m/s that bubbles work their way up through wet grounds
     this.ventTau = 0.5;                // s that the gas leaving the bed's surface is averaged over
+    this.dome = opt.dome ?? 1;         // share of their own volume by which bubbles push the grounds apart (0: no dome)
+    this.domeFree = 0.1;               // share of the pore space bubbles fill before they start to
     this.bubbleMax = 0.5;              // most of the pore space bubbles can hold before they burst out
     // Everything above is for a medium roast; the roast level scales some of it.
     this.roastBase = { kEx: this.kEx, co2Fresh: this.co2Fresh, finesShare: this.finesShare };
@@ -1536,22 +1542,39 @@ class Sim {
    * overhangs and gives a dug-out hole sloping sides.
    */
   settleBed(dt: number) {
-    const { nx, bedList, bedMass, gMax, conn } = this;
+    const { nx, bedList, bedMass, gMax, conn, gasV, tip } = this;
     const k = this.g / 9.81;
     const fall = Math.min(1, this.groundsFall * k * dt * this.ih), slide = Math.min(1, this.groundsSlide * k * dt * this.ih);
     const flip = this.steps & 1;
+    // Bubbles small enough to sit in the pores leave the grounds be. Past domeFree of the pore
+    // space they push the grounds apart, so the cell holds fewer of them than when packed;
+    // what no longer fits is pushed up into the cell above. Top rows first.
+    const kb = this.dome * this.bulkDensity, free = this.domeFree * this.porosity / this.bulkDensity;
+    const cap = (c: number): number => {
+      const x = gasV[c] - free * gMax[c];
+      if (!(x > 0)) return gMax[c];
+      const m = gMax[c] - kb * x, lo = 0.5 * gMax[c];
+      return m > lo ? m : lo;
+    };
+    if (kb > 0) {
+      for (let n = this.nBed - 1; n >= 0; n--) {
+        const c = bedList[n], over = bedMass[c] - cap(c), a = c + nx;
+        // Grounds in the point of the paper are wedged there.
+        if (over > 1e-6 * gMax[c] && !tip[c] && (conn[c] & 8) && gMax[a] > 0) this._moveGrounds(c, a, Math.min(over, gMax[c] * fall));
+      }
+    }
     for (let n = 0; n < this.nBed; n++) {
       const c = bedList[n], G = bedMass[c];
       if (!(G > 0)) continue;
       const d = c - nx;
-      if ((conn[c] & 4) && gMax[d] - bedMass[d] > 1e-6 * gMax[d]) {
-        this._moveGrounds(c, d, Math.min(G, gMax[c] * fall, gMax[d] - bedMass[d]));
+      if ((conn[c] & 4) && cap(d) - bedMass[d] > 1e-6 * gMax[d]) {
+        this._moveGrounds(c, d, Math.min(G, gMax[c] * fall, cap(d) - bedMass[d]));
         continue;
       }
       for (let t = 0; t < 2; t++) {
         const right = (t ^ flip) === 1, sd = right ? c + 1 : c - 1, e = sd - nx;
         if (!(conn[c] & (right ? 2 : 1)) || !(conn[sd] & 4) || bedMass[sd] >= 0.5 * gMax[sd]) continue;
-        const room = gMax[e] - bedMass[e];
+        const room = cap(e) - bedMass[e];
         if (room > 1e-6 * gMax[e]) { this._moveGrounds(c, e, Math.min(G, gMax[c] * slide, room)); break; }
       }
     }
