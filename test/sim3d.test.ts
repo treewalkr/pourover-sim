@@ -186,3 +186,30 @@ test('3D: a recipe poured in circles takes the stream round the axis and wets ev
   for (let n = 0; n < 50; n++) { const dt = flat.suggestDt(); a2.update(dt); flat.step(dt); }
   assert.ok(Math.abs(flat.kx - flat.x0) < 1e-9, 'the other model still pours on the axis');
 });
+
+test('3D: a spoon stirring the bloom spins the water round the axis, which the bed soon stops; no grounds or water go missing', () => {
+  const sim = new Sim3D(v60Scene(), { h: 4 * mm, roastDays: 3 });
+  const auto = new AutoBrew(sim, { stir: 3 });
+  // Angular momentum about the axis per kilogram of water, m²/s.
+  const spin = (): number => {
+    let l = 0, m = 0;
+    for (let p = 0; p < sim.n; p++) {
+      const x = sim.px[p] - sim.xoff, z = sim.pz[p] - sim.zoff;
+      l += sim.pm[p] * (x * sim.pvz[p] - z * sim.pvx[p]); m += sim.pm[p];
+    }
+    return l / m;
+  };
+  let during = 0, start = -1;
+  run(sim, 18, () => {
+    auto.update(sim.lastDt);
+    if (sim.stirLeft > 0) { if (start < 0) start = sim.time; during = Math.max(during, spin()); }
+  });
+  assert.ok(start > 0, 'the stir starts once the bloom is poured');
+  assert.ok(during > 1e-4, `${(during * 1e6).toFixed(0)} mm²/s of spin while stirring`);
+  assert.ok(Math.abs(spin()) < 0.1 * during, `${(spin() * 1e6).toFixed(0)} mm²/s left at 18 s`);
+  const s = sim.stats();
+  const grounds = s.grounds.bed + s.grounds.afloat + s.grounds.lost;
+  assert.ok(Math.abs(grounds - 15) < 1e-3, `${grounds.toFixed(4)} g of grounds`);
+  const lost = s.poured - s.inDripper - s.inServer - s.absorbed - s.spilled;
+  assert.ok(Math.abs(lost) < 1e-3, `${lost.toFixed(4)} g of water unaccounted for`);
+});

@@ -62,3 +62,34 @@ test('gas forced out of a fresh bloom cracks the bed, later pours channel throug
   const lost = fresh.s.poured - fresh.s.inDripper - fresh.s.inServer - fresh.s.absorbed - fresh.s.spilled;
   assert.ok(Math.abs(lost) < 1e-3, `${lost.toFixed(4)} g of water unaccounted for`);
 });
+
+test('stirring a fresh bloom breaks its clumps, closes its cracks and lets its gas out, so more comes out of the grounds; none of them or the water go missing', () => {
+  const bloom = (stir: number) => {
+    const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays: 3 });
+    const auto = new AutoBrew(sim, { stir });
+    let after: ReturnType<Sim['stats']> | null = null;
+    run(sim, 40, () => {
+      auto.update(sim.lastDt);
+      if (!after && sim.time >= 13.5) after = sim.stats();
+    });
+    // Solubles still in the grounds, those being carried included.
+    let left = 0;
+    for (let c = 0; c < sim.sol.length; c++) left += sim.sol[c];
+    for (let p = 0; p < sim.n; p++) left += sim.pgs[p];
+    return { after: after!, taken: 1 - left / (sim.maxYield * sim.doseMass), s: sim.stats() };
+  };
+  const still = bloom(0), stirred = bloom(3);
+  const pct = (x: number) => (x * 100).toFixed(1);
+  assert.ok(stirred.after.dry < 0.5 * still.after.dry, `dry just after the stir: ${pct(stirred.after.dry)} % stirred, ${pct(still.after.dry)} % not`);
+  assert.ok(stirred.after.crack < 0.3 * still.after.crack, `cracked: ${pct(stirred.after.crack)} % stirred, ${pct(still.after.crack)} % not`);
+  assert.ok(stirred.after.co2.bubbles < 0.7 * still.after.co2.bubbles, `bubbles in the bed: ${stirred.after.co2.bubbles.toFixed(1)} mL stirred, ${still.after.co2.bubbles.toFixed(1)} mL not`);
+  // The spoon mixes the water in the pores with what is over them, and stirs fines down to the paper.
+  assert.ok(stirred.taken > still.taken + 0.02, `solubles out by 40 s: ${pct(stirred.taken)} % stirred, ${pct(still.taken)} % not`);
+  assert.ok(stirred.s.fines.atPaper > still.s.fines.atPaper, `fines at the paper: ${stirred.s.fines.atPaper.toFixed(3)} g stirred, ${still.s.fines.atPaper.toFixed(3)} g not`);
+  for (const s of [stirred.after, stirred.s]) {
+    const grounds = s.grounds.bed + s.grounds.afloat + s.grounds.lost;
+    assert.ok(Math.abs(grounds - 15) < 1e-3, `${grounds.toFixed(4)} g of grounds`);
+    const lost = s.poured - s.inDripper - s.inServer - s.absorbed - s.spilled;
+    assert.ok(Math.abs(lost) < 1e-3, `${lost.toFixed(4)} g of water unaccounted for`);
+  }
+});

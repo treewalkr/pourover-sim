@@ -221,6 +221,10 @@ export interface SimOptions {
   cracks?: number;
   /** s for a crack to close up. */
   crackHeal?: number;
+  /** How far below the bed's surface a spoon stir reaches, m. */
+  stirDepth?: number;
+  /** How fast the spoon moves, m/s. */
+  stirSpeed?: number;
   /** Water a venting bubble's wake stirs, × the bubble's volume; 0 turns venting erosion off. */
   ventStir?: number;
   /** Seconds for froth to pop on standing water, and on bare grounds. */
@@ -260,6 +264,8 @@ export interface AutoBrewOptions {
   bloomUntil?: number;
   secondAt?: number;
   circle?: Circle | null;
+  /** s to stir the bloom with a spoon, once it is poured; 0 for none. */
+  stir?: number;
 }
 
 /** What AutoBrew drives: either solver. */
@@ -274,6 +280,7 @@ export interface BrewTarget {
   is3D?: boolean;
   scene: { kettle?: { y: number } | null };
   setKettle(x: number, y: number, radius?: number, z?: number): void;
+  stir(seconds?: number): void;
 }
 
 /** Dynamic viscosity of water in Pa·s at T °C (Vogel fit, good from 0 to 100 °C). */
@@ -563,6 +570,11 @@ class Sim {
   declare cracks: number;
   declare crackHeal: number;
   declare crackPerm: number;
+  declare stirLeft: number;
+  declare stirDepth: number;
+  declare stirSpeed: number;
+  declare stirTau: number;
+  declare stirFloor: Int32Array;
   declare frothTop: Int32Array;
   declare frothTau: number;
   declare frothTauDry: number;
@@ -735,6 +747,13 @@ class Sim {
     this.cracks = opt.cracks ?? 0.5;     // crack opened per pore volume of bubbles forced through a full cell
     this.crackHeal = opt.crackHeal ?? 60; // s for a crack to close
     this.crackPerm = 5;                  // × the bed's permeability through a fully cracked cell, less one
+    // A spoon stirring the bloom: it reaches stirDepth into the bed and keeps everything there moving
+    // at least at stirSpeed, so grounds lift and clumps break; bubbles, cracks and the water in the
+    // pores are evened out within stirTau. Round the axis it cannot spin the water.
+    this.stirLeft = 0;                   // s of stirring still to go
+    this.stirDepth = opt.stirDepth ?? 0.01; // m below the bed's surface the spoon reaches
+    this.stirSpeed = opt.stirSpeed ?? 0.1;  // m/s, twice what it takes to lift grounds
+    this.stirTau = 0.3;                  // s
     this.bubbleRise = 0.2;             // m/s, a millimetre bubble rising through water (Clift, Grace & Weber 1978)
     this.ventStir = opt.ventStir ?? 5; // water stirred by a bubble's wake, × its volume (set by eye; 0: venting lifts nothing)
     this.frothTau = opt.frothTau ?? 8; // s for froth on standing water to pop (set by eye)
@@ -843,6 +862,7 @@ class Sim {
     this.gasV = new Float64Array(N);     // m³ of bubbles in the pores
     this.vent = new Float32Array(N);     // m³ of gas that has left through the top of the cell, decaying over ventTau
     this.froth = new Float32Array(nx);   // m of froth standing on each ring
+    this.stirFloor = new Int32Array(nx).fill(-1); // lowest row a spoon stir reaches, by ring
     this.frothTop = new Int32Array(nx).fill(-1);  // the top bed cell of each ring, this step
     this.bedList = new Int32Array(N); this.nBed = 0; // cells that hold any grounds
     // Grounds sinking out of one cell's water into the next cell down, on their way between particles.
@@ -993,7 +1013,7 @@ class Sim {
     const co2 = this.co2PerKg();
     this.gasStart = 0;
     for (let c = 0; c < N; c++) { this.gas[c] = co2 * this.bedMass0[c]; this.gasStart += this.gas[c]; }
-    this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0); this.crack.fill(0);
+    this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0); this.crack.fill(0); this.stirLeft = 0;
     // The same pockets every run: a hash of the cell, against a share that falls as the gas goes.
     const share = this.clumps * Math.min(1, co2 / this.roastBase.co2Fresh);
     for (let c = 0; c < this.clump.length; c++) this.clump[c] = ((Math.imul(c + 1, 2654435761) >>> 0) / 4294967296) < share ? 1 : 0;
@@ -1191,6 +1211,7 @@ class Sim {
     this._axisGhosts();
     this.gridToParticles();
     this.advect(dt);
+    if (this.stirLeft > 0) { this._stirMix(dt); this.stirLeft -= dt; }
     this.sinceSeparate += dt;
     if (this.sinceSeparate >= this.separateEvery) { this.separate(); this.sinceSeparate = 0; }
     else for (let p = 0; p < this.n; p++) this.collide(p);
@@ -1539,6 +1560,7 @@ class Sim {
       }
     }
     this.nBed = nBed;
+    if (dt > 0 && this.stirLeft > 0) this._stirBed(dt);
     if (dt > 0) this._popFroth(dt);
     this.jBedTop = top;
   }
@@ -1669,6 +1691,52 @@ class Sim {
 
   /** Move m kg of grounds from cell a to cell b, with their share of what a's grounds hold. */
   /** A cell that has lost all its grounds lets its bubbles go. */
+  /** Stir the top stirDepth of the bed and the water over it with a spoon, for the given seconds. */
+  stir(seconds = 3): void { this.stirLeft = Math.max(this.stirLeft, seconds); }
+
+  /**
+   * The spoon's reach in each column of the bed, from its top cell down stirDepth: clumps there
+   * break up, cracks close and bubbles are let out through the top.
+   */
+  _stirBed(dt: number): void {
+    const { frothTop, stirFloor, gMax, clump, crack, gasV, vent } = this, up = this.nx;
+    const nd = Math.max(1, Math.round(this.stirDepth * this.ih)), keep = Math.exp(-dt / this.stirTau), out = 1 - keep;
+    for (let a = 0; a < frothTop.length; a++) {
+      const t = frothTop[a];
+      stirFloor[a] = -1;
+      if (t < 0) continue;
+      let c = t, n = 0, v = 0;
+      for (; n < nd && c >= 0 && gMax[c] > 0; n++, c -= up) {
+        clump[c] = 0; crack[c] *= keep;
+        const dv = gasV[c] * out;
+        gasV[c] -= dv; v += dv;
+      }
+      stirFloor[a] = ((t / this.nx) | 0) - n + 1;
+      if (v > 0) { this.gasVented += v; vent[t] += v; this._froth(t, v); }
+    }
+  }
+
+  /** Water in the spoon's reach: what it holds and its heat are evened out within stirTau. */
+  _stirMix(dt: number): void {
+    const { n, px, py, pm, pc, pT, pg, pga, ih, stirFloor, cw, cCoffee } = this;
+    const inReach = (p: number): boolean => {
+      const a = (px[p] * ih) | 0;
+      return stirFloor[a] >= 0 && ((py[p] * ih) | 0) >= stirFloor[a];
+    };
+    let M = 0, S = 0, C = 0, H = 0;
+    for (let p = 0; p < n; p++) {
+      if (!inReach(p)) continue;
+      const q = pm[p] * cw + pg[p] * cCoffee + pga[p] * cw;
+      M += pm[p]; S += pm[p] * pc[p]; C += q; H += q * pT[p];
+    }
+    if (!(M > 0)) return;
+    const cm = S / M, Tm = H / C, f = 1 - Math.exp(-dt / this.stirTau);
+    for (let p = 0; p < n; p++) {
+      if (!inReach(p)) continue;
+      pc[p] += (cm - pc[p]) * f; pT[p] += (Tm - pT[p]) * f;
+    }
+  }
+
   /** Froth pops: slowly on standing water, fast on bare grounds or paper. */
   _popFroth(dt: number): void {
     const { froth, frothTop, type } = this, up = this.nx;
@@ -2220,6 +2288,8 @@ class Sim {
     // their wakes. The share of the water they stir goes with the gas flux out of the cell below.
     const vent = this.vent, vBub = this.bubbleRise, kVent = this.ventStir * this.bulkDensity * h / (this.ventTau * this.bubbleRise);
     const kBub = vBub > vCrit ? kErode * (vBub - vCrit) : 0;
+    // In the spoon's reach the water moves at least as fast as the spoon, as far as the grounds are concerned.
+    const stirring = this.stirLeft > 0, vS = this.stirSpeed, sFloor = this.stirFloor;
     const fSettle = Math.min(1, this.groundsSettle * (g / 9.81) * dt * ih), pack = 0.9;
     let nBuf = 0;
     for (let p = this.n - 1; p >= 0; p--) {
@@ -2242,6 +2312,11 @@ class Sim {
       }
       // Crossing the axis is the same as coming back out on this side.
       if (px[p] < xoff) { px[p] = 2 * xoff - px[p]; pvx[p] = -pvx[p]; }
+      let sp = speed, stirred = false;
+      if (stirring) {
+        const f = sFloor[(px[p] * ih) | 0];
+        if (f >= 0 && ((py[p] * ih) | 0) >= f) { stirred = true; if (sp < vS) sp = vS; }
+      }
       const x = px[p], y = py[p];
       if (!(x < hiX && y > lo && y < hiY)) {
         this.soluteLost += pc[p] * pm[p];
@@ -2321,20 +2396,20 @@ class Sim {
         const fc = fines[c];
         if (fc > 0) {
           // Flow through the pores carries loose fines off, and fast flow stirs up more.
-          let dm = pm[p] * fc / (por[c] * gMax[c]) * kPore * kPick * speed * (1 + speed * iSpeed);
+          let dm = pm[p] * fc / (por[c] * gMax[c]) * kPore * kPick * sp * (1 + sp * iSpeed);
           if (dm > fc) dm = fc;
           fines[c] = fc - dm; pf[p] += dm / pm[p];
         }
         // Grounds at the face of the bed go with fast water. Those inside it are held by their
         // neighbours, and those in the point of the paper are wedged there.
-        if (speed > vCrit && kErode > 0 && !tip[c] &&
+        if (sp > vCrit && kErode > 0 && !tip[c] &&
             (theta[c] < 0.5 || (gMax[c + nx] > 0 && theta[c + nx] < 0.5) ||
              (gMax[c - 1] > 0 && theta[c - 1] < 0.5) || (gMax[c + 1] > 0 && theta[c + 1] < 0.5))) {
-          this._erode(p, c, kErode * (speed - vCrit) * pm[p]);
+          this._erode(p, c, kErode * (sp - vCrit) * pm[p]);
         }
       } else {
         let b = c - nx;
-        if (speed > vCrit && kErode > 0 && bedMass[b] > 0 && !tip[b]) this._erode(p, b, kErode * (speed - vCrit) * pm[p]);
+        if (sp > vCrit && kErode > 0 && bedMass[b] > 0 && !tip[b]) this._erode(p, b, kErode * (sp - vCrit) * pm[p]);
         if (kBub > 0 && vent[b] > 0 && bedMass[b] > 0 && !tip[b]) {
           // Gas flux = vent / ventTau over the cell's top face, gMax / (bulkDensity h).
           const stir = vent[b] * kVent / gMax[b];
@@ -2346,7 +2421,7 @@ class Sim {
         if (b >= 0 && bedCell[b] && pc[p] < cSat) {
           // Water stirring just above the bed picks up solubles from its surface.
           const mW = pm[p];
-          const agit = Math.min(1, Math.sqrt(vx * vx + vy * vy) * 8);
+          const agit = stirred ? 1 : Math.min(1, Math.sqrt(vx * vx + vy * vy) * 8);
           let dm = kSurf * agit * wet[b] * (1 - bub[b]) * (sol[b] / (yieldMax * bedMass[b])) * (cSat - pc[p]) * mW;
           if (dm > sol[b]) dm = sol[b];
           sol[b] -= dm; pc[p] += dm / mW;
@@ -2370,7 +2445,7 @@ class Sim {
           if (dm > pgs[p]) dm = pgs[p];
           pgs[p] -= dm; pc[p] += dm / mW;
         }
-        const calm = speed < vCrit;
+        const calm = sp < vCrit;
         if (theta[c] >= pack) {
           // Water seeping into packed grounds leaves what it carried at the door.
           if (calm) { this._deposit(c, L, pga[p], pgs[p], pT[p]); pg[p] = 0; pga[p] = 0; pgs[p] = 0; }
@@ -2661,6 +2736,7 @@ class AutoBrew {
   declare y: number;
   declare circle: Circle | null;
   declare angle: number;
+  declare stir: number;
 
   constructor(sim: BrewTarget, opt: AutoBrewOptions = {}) {
     this.sim = sim;
@@ -2680,6 +2756,7 @@ class AutoBrew {
     // { radius, period }: pour in circles round the axis, spiralling in and out (3D solver only).
     this.circle = opt.circle ?? null;
     this.angle = 0;
+    this.stir = opt.stir ?? 0;
   }
 
   target() { return this.ratio * this.sim.doseMass * 1000; }
@@ -2694,7 +2771,10 @@ class AutoBrew {
     switch (this.phase) {
       case 0:
         this.label = 'Bloom'; pour = true; flow = Math.min(this.flow, 4.5);
-        if (poured >= this.bloomRatio * dose) this.phase = 1;
+        if (poured >= this.bloomRatio * dose) {
+          this.phase = 1;
+          if (this.stir > 0) sim.stir(this.stir);
+        }
         break;
       case 1:
         this.label = 'Bloom'; if (t >= this.bloomUntil) this.phase = 2;
