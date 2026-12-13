@@ -8,9 +8,12 @@ type Scene = ReturnType<typeof v60Scene>;
 type Stats = ReturnType<Sim['stats']> | ReturnType<Sim3D['stats']>;
 type Detail = 'fast' | 'balanced' | 'fine';
 type Pattern = 'circles' | 'still';
+/** Stir the bloom, swirl after the bloom, or swirl after the last pour (the last two in 3D only). */
+type Agitate = 'none' | 'stir' | 'swirl' | 'spin';
 interface State {
   model: '3d' | '2d';
   pattern: Pattern;
+  agitate: Agitate;
   view: ViewName;
   speed: number;
   detail: Detail;
@@ -28,7 +31,7 @@ interface State {
 }
 /** The keys the range sliders and the radio groups write. */
 type RangeKey = 'flow' | 'height' | 'temp' | 'grind' | 'dose' | 'ratio' | 'roast' | 'level';
-type SegmentKey = 'view' | 'speed' | 'detail' | 'model' | 'pattern';
+type SegmentKey = 'view' | 'speed' | 'detail' | 'model' | 'pattern' | 'agitate';
 /** One point of the weight chart, in grams against seconds. */
 interface HistPoint { t: number; poured: number; inServer: number; inDripper: number }
 type SeriesKey = 'poured' | 'inServer' | 'inDripper';
@@ -74,7 +77,15 @@ const speedLabel = (v: number): string => v === 0.25 ? '¼×' : v === 0.5 ? '½�
 
 // A circling pour: the recipe spirals out to this radius, and every turn takes this long.
 const CIRCLE = { radius: 14 * MM, period: 2 };
-const state: State = { model: '3d', pattern: 'circles', view: 'liquid', speed: 1, detail: 'balanced', flow: 6, height: 10, grind: 50, dose: 15, ratio: 15, temp: 93, roast: 14, level: 3, running: true, mode: 'auto' };
+/** Seconds of stirring or swirling. */
+const AGITATE_FOR = 3;
+/** What the recipe does with the agitation setting. */
+const agitation = () => ({
+  stir: state.agitate === 'stir' ? AGITATE_FOR : 0,
+  swirl: state.model !== '3d' ? null : state.agitate === 'swirl' ? 'bloom' as const : state.agitate === 'spin' ? 'last' as const : null,
+  swirlFor: AGITATE_FOR,
+});
+const state: State = { model: '3d', pattern: 'circles', agitate: 'none', view: 'liquid', speed: 1, detail: 'balanced', flow: 6, height: 10, grind: 50, dose: 15, ratio: 15, temp: 93, roast: 14, level: 3, running: true, mode: 'auto' };
 const scene = v60Scene({ dose: state.dose });
 const stage = $('stage');
 const renderer = new Renderer(stage, scene);
@@ -115,7 +126,7 @@ function startAuto() {
   updateLastRunKey();
   sim.reset();
   clearRun();
-  auto = new AutoBrew(sim, { flow: state.flow, ratio: state.ratio, circle: state.pattern === 'circles' ? CIRCLE : null });
+  auto = new AutoBrew(sim, { flow: state.flow, ratio: state.ratio, circle: state.pattern === 'circles' ? CIRCLE : null, ...agitation() });
   auto.y = kettleY();
   state.mode = 'auto';
   setRunning(true);
@@ -248,6 +259,18 @@ function updateModelText() {
   for (const el of document.querySelectorAll<HTMLInputElement>('input[name="pattern"]')) el.disabled = !d3;
   $('patternField').classList.toggle('off', !d3);
   $('patternField').title = d3 ? '' : 'Only the 3D model can pour off centre';
+  // ...or swirl: round the axis, the water cannot be set spinning.
+  for (const el of document.querySelectorAll<HTMLInputElement>('input[name="agitate"]')) {
+    if (el.value !== 'swirl' && el.value !== 'spin') continue;
+    el.disabled = !d3;
+    const label = el.parentElement;
+    if (label) label.title = d3 ? '' : 'Only the 3D model can swirl';
+  }
+  if (!d3 && (state.agitate === 'swirl' || state.agitate === 'spin')) {
+    state.agitate = 'none';
+    const none = document.querySelector<HTMLInputElement>('input[name="agitate"][value="none"]');
+    if (none) none.checked = true;
+  }
   for (const el of document.querySelectorAll<HTMLInputElement>('input[name="detail"]')) {
     const label = el.nextElementSibling;
     if (label) label.textContent = sizes[el.value as Detail] * 1000 + ' mm';
@@ -261,6 +284,8 @@ function updateModelText() {
 }
 bindSegment('model', 'model', () => { updateModelText(); rebuild(); });
 bindSegment('pattern', 'pattern', () => { if (auto) auto.circle = state.pattern === 'circles' ? CIRCLE : null; });
+// A brew under way picks up the change, if it has not got that far yet.
+bindSegment('agitate', 'agitate', () => { if (auto) Object.assign(auto, agitation()); });
 updateModelText();
 
 function updateScaleLegend() {
@@ -529,6 +554,8 @@ function updateReadouts(perf: { steps: number; ratio: number }): void {
   $('clock').textContent = fmtClock(s.time);
   let phase = 'By hand';
   if (!state.running) phase = 'Paused';
+  else if (sim.stirLeft > 0) phase = 'Stir';
+  else if ('swirlLeft' in sim && sim.swirlLeft > 0) phase = 'Swirl';
   else if (state.mode === 'auto' && auto) phase = auto.label;
   else if (sim.pouring) phase = 'Pouring';
   else if (s.poured === 0) phase = 'Ready';

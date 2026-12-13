@@ -744,11 +744,55 @@ class Renderer {
     if (view === 'liquid') { if (is3D(sim)) this._drawGrounds3D(ctx, sim); else this._drawGrounds(ctx, sim); }
     if (view === 'liquid') this._drawFroth(ctx, sim);
     if (view === 'liquid') this._drawStream(ctx, sim);
+    if (sim.stirLeft > 0) this._drawSpoon(ctx, sim);
     this._pixels(ctx); ctx.drawImage(this.staticFg, 0, 0);
+    if (is3D(sim) && sim.swirlLeft > 0) this._drawSwirl(ctx, sim);
     if (is3D(sim)) this._drawTopView(ctx, sim);
     this._drawKettle(ctx, sim.kx, sim.ky, sim.spoutAngle);
     if (sim.ky > sim.kyIn) this._drawHighPour(ctx, sim);
     this._pixels(ctx);
+  }
+
+  /** A spoon stirring the bed, back and forth across it about once a second, down to where it reaches. */
+  _drawSpoon(ctx: CanvasRenderingContext2D, sim: AnySim): void {
+    const { scene } = this, cone = scene.cone;
+    const top = scene.bedTop(), r = scene.coneRadius(top), ph = 2 * Math.PI * sim.time;
+    const x = cone.cx + 0.55 * r * Math.sin(ph), lean = 5 * MM * Math.cos(ph);
+    const yBowl = top - sim.stirDepth + 2.5 * MM, yEnd = cone.yTop + 40 * MM;
+    ctx.save();
+    this._metres(ctx);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#8f877b'; ctx.lineWidth = 2.2 * MM;
+    ctx.beginPath(); ctx.moveTo(x + lean, yEnd); ctx.lineTo(x, yBowl + 3 * MM); ctx.stroke();
+    ctx.strokeStyle = 'rgba(250, 246, 238, 0.55)'; ctx.lineWidth = 0.6 * MM;
+    ctx.beginPath(); ctx.moveTo(x + lean - 0.5 * MM, yEnd); ctx.lineTo(x - 0.5 * MM, yBowl + 3 * MM); ctx.stroke();
+    ctx.fillStyle = '#9b9387';
+    ctx.beginPath(); ctx.ellipse(x, yBowl, 3 * MM, 4.5 * MM, 0, 0, 2 * Math.PI); ctx.fill();
+    ctx.restore();
+  }
+
+  /** An arrow going round the dripper's rim with the hand that swirls it. */
+  _drawSwirl(ctx: CanvasRenderingContext2D, sim: Sim3D): void {
+    const cone = this.scene.cone;
+    const ease = Math.max(0, Math.min(1, sim.swirlOn / 0.5, sim.swirlLeft / 0.5));
+    const cx = cone.cx, cy = cone.yTop + 6 * MM, rx = cone.rTop + 8 * MM, ry = 5 * MM, a = sim.swirlAngle;
+    ctx.save();
+    this._metres(ctx);
+    ctx.globalAlpha = ease;
+    ctx.strokeStyle = 'rgba(70, 52, 34, 0.55)'; ctx.fillStyle = 'rgba(70, 52, 34, 0.55)';
+    ctx.lineWidth = 0.8 * MM; ctx.lineCap = 'round';
+    // The head, pointing the way the hand is going; the line runs up to its base.
+    const hx = cx + rx * Math.cos(a), hy = cy + ry * Math.sin(a);
+    let tx = -rx * Math.sin(a), ty = ry * Math.cos(a);
+    const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+    const L = 3.2 * MM, W = 1.6 * MM;
+    ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, a - 4.2, a - 0.8 * L / tl); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    ctx.lineTo(hx - L * tx - W * ty, hy - L * ty + W * tx);
+    ctx.lineTo(hx - L * tx + W * ty, hy - L * ty - W * tx);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
   }
 
   /**
