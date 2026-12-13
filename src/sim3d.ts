@@ -72,7 +72,7 @@ export interface Sim3DOptions {
   cSat?: number; kEx?: number; kSurf?: number;
   kettleTemp?: number; ambient?: number; hAir?: number; hWall?: number; hOut?: number; extractEa?: number;
   /** Days since roasting, CO₂ of a fresh roast (kg/kg) and s for wet grounds to give it off (see sim.ts). */
-  roastDays?: number; co2Fresh?: number; gasTau?: number; gasSlow?: number; gasSlowTau?: number;
+  roastDays?: number; co2Fresh?: number; gasTau?: number; gasSlow?: number; gasSlowTau?: number; gasPush?: number;
   /** Roast level (default medium; see ROASTS in sim.ts). */
   roast?: RoastLevel;
   /** How much of their own volume bubbles push the grounds apart by (see sim.ts). */
@@ -274,6 +274,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
   declare gasTau: number;
   declare gasSlow: number;
   declare gasSlowTau: number;
+  declare gasPush: number;
   declare gasRise: number;
   declare ventTau: number;
   declare dome: number;
@@ -518,6 +519,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.gasTau = opt.gasTau ?? 12;
     this.gasSlow = opt.gasSlow ?? 0.2;
     this.gasSlowTau = opt.gasSlowTau ?? 90;
+    this.gasPush = opt.gasPush ?? 0.3;
     this.gasRise = 0.003;
     this.ventTau = 0.5;
     this.dome = opt.dome ?? 1;
@@ -1185,6 +1187,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
             sg = th >= 0.5 ? bMax * gasV[c] / pore : 0;
           }
           bub[c] = sg;
+          // Bubbles take up pore space, so the water they displace has to go elsewhere.
+          if (sg > 0) { const pe = phi * (1 - this.gasPush * sg); por[c] = pe; ipor[c] = 1 / pe; }
           const kr = (1 - sg) * (1 - sg) * (1 - sg);
           visc[c] = waterViscosity(bedT[c]) * ref * a * a * a * b * b * (tip[c] ? clog : 1) / kr;
           if (th >= 0.5) {
@@ -1284,7 +1288,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
    * is above, they leave the bed: that is the only way out.
    */
   _riseGas(dt: number): void {
-    const { bedList, bedCell, gasV, vent, por, gMax } = this;
+    const { bedList, bedCell, gasV, vent, por, bub, gMax } = this;
     const up = this.sy, f = Math.min(1, this.gasRise * dt * this.ih), fd = Math.exp(-dt / this.ventTau);
     const room0 = this.bubbleMax / this.bulkDensity;
     // Top rows first, so that nothing moves twice.
@@ -1296,7 +1300,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
       const a = c + up;
       let mv = gv * f;
       if (bedCell[a]) {
-        const room = room0 * por[a] * gMax[a] - gasV[a];
+        const room = room0 * por[a] / (1 - this.gasPush * bub[a]) * gMax[a] - gasV[a];
         if (mv > room) mv = room > 0 ? room : 0;
         gasV[a] += mv;
       } else {

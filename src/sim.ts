@@ -211,6 +211,8 @@ export interface SimOptions {
   /** Share of the CO₂ given off slowly, and its time constant in s. */
   gasSlow?: number;
   gasSlowTau?: number;
+  /** How much of the bubbles' volume pushes water out of the pores, 0 to 1. */
+  gasPush?: number;
   /** Roast level (default medium). Set the scene's dose for its density first. */
   roast?: RoastLevel;
   /** Share of their own volume by which bubbles push the grounds apart: the bloom's dome (0: none). */
@@ -458,6 +460,7 @@ class Sim {
   declare gasTau: number;
   declare gasSlow: number;
   declare gasSlowTau: number;
+  declare gasPush: number;
   declare gasRise: number;
   declare ventTau: number;
   declare dome: number;
@@ -694,6 +697,7 @@ class Sim {
     this.gasTau = opt.gasTau ?? 12;    // s for wet grounds to give off the quick part of their gas, at refTemp
     this.gasSlow = opt.gasSlow ?? 0.2; // share of the gas that seeps out slowly, from inside the particles
     this.gasSlowTau = opt.gasSlowTau ?? 90; // s for that slow part
+    this.gasPush = opt.gasPush ?? 0.3; // share of the bubbles' volume that pushes water out; the rest sits in pores the water has already left (set by eye)
     this.gasRise = 0.003;              // m/s that bubbles work their way up through wet grounds
     this.ventTau = 0.5;                // s that the gas leaving the bed's surface is averaged over
     this.dome = opt.dome ?? 1;         // share of their own volume by which bubbles push the grounds apart (0: no dome)
@@ -1468,6 +1472,8 @@ class Sim {
           sg = th >= 0.5 ? bMax * gasV[c] / pore : 0;
         }
         bub[c] = sg;
+        // Bubbles take up pore space, so the water they displace has to go elsewhere.
+        if (sg > 0) { const pe = phi * (1 - this.gasPush * sg); por[c] = pe; ipor[c] = 1 / pe; }
         // Water's relative permeability falls as the cube of its share of the pores.
         const kr = (1 - sg) * (1 - sg) * (1 - sg);
         visc[c] = waterViscosity(bedT[c]) * ref * a * a * a * b * b * (tip[c] ? clog : 1) / kr;
@@ -1530,7 +1536,7 @@ class Sim {
    * is above, they leave the bed: that is the only way out.
    */
   _riseGas(dt: number): void {
-    const { bedList, bedCell, gasV, vent, por, gMax } = this;
+    const { bedList, bedCell, gasV, vent, por, bub, gMax } = this;
     const up = this.nx, f = Math.min(1, this.gasRise * dt * this.ih), fd = Math.exp(-dt / this.ventTau);
     const room0 = this.bubbleMax / this.bulkDensity;
     // Top rows first, so that nothing moves twice.
@@ -1542,7 +1548,7 @@ class Sim {
       const a = c + up;
       let mv = gv * f;
       if (bedCell[a]) {
-        const room = room0 * por[a] * gMax[a] - gasV[a];
+        const room = room0 * por[a] / (1 - this.gasPush * bub[a]) * gMax[a] - gasV[a];
         if (mv > room) mv = room > 0 ? room : 0;
         gasV[a] += mv;
       } else {

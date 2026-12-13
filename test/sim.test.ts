@@ -527,6 +527,21 @@ test('bubbles rise through the bed and leave only through its top, and no gas go
   assert.ok(hi / nh > lo / nl, `bubble share ${(lo / nl).toFixed(3)} below the middle, ${(hi / nh).toFixed(3)} above`);
 });
 
+test('bubbles push water out of the pores, so a fresh bloom stands higher above the bed', () => {
+  const bloom = (gasPush: number) => {
+    const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays: 3, gasPush });
+    const auto = new AutoBrew(sim);
+    run(sim, 10, () => auto.update(sim.lastDt));
+    return sim.stats();
+  };
+  const pushed = bloom(0.3), held = bloom(0);
+  const pool = (s: ReturnType<Sim['stats']>) => s.inDripper - s.inBed;
+  assert.ok(pool(pushed) > pool(held) + 1, `water above the bed at 10 s: ${pool(pushed).toFixed(1)} g pushed, ${pool(held).toFixed(1)} g held`);
+  assert.ok(pushed.inBed < held.inBed - 1, `water in the pores at 10 s: ${pushed.inBed.toFixed(1)} g pushed, ${held.inBed.toFixed(1)} g held`);
+  const lost = pushed.poured - pushed.inDripper - pushed.inServer - pushed.absorbed - pushed.spilled;
+  assert.ok(Math.abs(lost) < 1e-3, `${lost.toFixed(4)} g of water unaccounted for`);
+});
+
 test('fresh grounds dome up during the bloom and settle flat again as the gas leaves', () => {
   // Height of the bed's surface above the paper, over the columns out to 12 mm from the axis.
   const surface = (sim: Sim): number => {
