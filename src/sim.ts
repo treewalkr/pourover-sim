@@ -215,6 +215,9 @@ export interface SimOptions {
   gasPush?: number;
   /** Water a venting bubble's wake stirs, × the bubble's volume; 0 turns venting erosion off. */
   ventStir?: number;
+  /** Seconds for froth to pop on standing water, and on bare grounds. */
+  frothTau?: number;
+  frothTauDry?: number;
   /** Roast level (default medium). Set the scene's dose for its density first. */
   roast?: RoastLevel;
   /** Share of their own volume by which bubbles push the grounds apart: the bloom's dome (0: none). */
@@ -544,6 +547,10 @@ class Sim {
   declare gasStart: number;
   declare gasV: Float64Array;
   declare vent: Float32Array;
+  declare froth: Float32Array;
+  declare frothTop: Int32Array;
+  declare frothTau: number;
+  declare frothTauDry: number;
   declare gasReleased: number;
   declare gasVented: number;
   declare bedList: Int32Array;
@@ -705,6 +712,8 @@ class Sim {
     this.gasPush = opt.gasPush ?? 0.3; // share of the bubbles' volume that pushes water out; the rest sits in pores the water has already left (set by eye)
     this.bubbleRise = 0.2;             // m/s, a millimetre bubble rising through water (Clift, Grace & Weber 1978)
     this.ventStir = opt.ventStir ?? 5; // water stirred by a bubble's wake, × its volume (set by eye; 0: venting lifts nothing)
+    this.frothTau = opt.frothTau ?? 8; // s for froth on standing water to pop (set by eye)
+    this.frothTauDry = opt.frothTauDry ?? 2; // ...and on grounds with no water over them
     this.gasRise = 0.003;              // m/s that bubbles work their way up through wet grounds
     this.ventTau = 0.5;                // s that the gas leaving the bed's surface is averaged over
     this.dome = opt.dome ?? 1;         // share of their own volume by which bubbles push the grounds apart (0: no dome)
@@ -806,6 +815,8 @@ class Sim {
     this.bub = new Float32Array(N);      // share of the pore space taken by bubbles
     this.gasV = new Float64Array(N);     // m³ of bubbles in the pores
     this.vent = new Float32Array(N);     // m³ of gas that has left through the top of the cell, decaying over ventTau
+    this.froth = new Float32Array(nx);   // m of froth standing on each ring
+    this.frothTop = new Int32Array(nx).fill(-1);  // the top bed cell of each ring, this step
     this.bedList = new Int32Array(N); this.nBed = 0; // cells that hold any grounds
     // Grounds sinking out of one cell's water into the next cell down, on their way between particles.
     this.bufG = new Float64Array(N); this.bufA = new Float64Array(N); this.bufS = new Float64Array(N);
@@ -955,7 +966,7 @@ class Sim {
     const co2 = this.co2PerKg();
     this.gasStart = 0;
     for (let c = 0; c < N; c++) { this.gas[c] = co2 * this.bedMass0[c]; this.gasStart += this.gas[c]; }
-    this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0);
+    this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0);
     this.gasReleased = 0; this.gasVented = 0;
     this.bedT.fill(this.ambient);
     this.theta.fill(0); this.bedCell.fill(0); this.wet.fill(0);
@@ -1463,6 +1474,7 @@ class Sim {
         const c = i + j * nx, G = bedMass[c];
         if (!(G > 0)) continue;
         top = j;
+        this.frothTop[i] = c;
         const th = G / gMax[c], t1 = th < 1 ? th : 1;
         // Grounds that take up no water (absorbRatio 0) count as already soaked.
         const w = ar > 0 ? Math.min(1, soaked[c] / (ar * G)) : 1;
@@ -1495,6 +1507,7 @@ class Sim {
       }
     }
     this.nBed = nBed;
+    if (dt > 0) this._popFroth(dt);
     this.jBedTop = top;
   }
 
@@ -1534,7 +1547,7 @@ class Sim {
       if (v <= room) { gasV[a] += v; return; }
       gasV[a] += room; v -= room;
     }
-    this.gasVented += v; this.vent[last] += v;
+    this.gasVented += v; this.vent[last] += v; this._froth(last, v);
   }
 
   /**
@@ -1559,7 +1572,7 @@ class Sim {
         if (mv > room) mv = room > 0 ? room : 0;
         gasV[a] += mv;
       } else {
-        this.gasVented += mv; vent[c] += mv;
+        this.gasVented += mv; vent[c] += mv; this._froth(c, mv);
       }
       gasV[c] = gv - mv;
     }
@@ -1611,6 +1624,28 @@ class Sim {
 
   /** Move m kg of grounds from cell a to cell b, with their share of what a's grounds hold. */
   /** A cell that has lost all its grounds lets its bubbles go. */
+  /** Froth pops: slowly on standing water, fast on bare grounds or paper. */
+  _popFroth(dt: number): void {
+    const { froth, frothTop, type } = this, up = this.nx;
+    const fw = Math.exp(-dt / this.frothTau), fd = Math.exp(-dt / this.frothTauDry);
+    for (let a = 0; a < froth.length; a++) {
+      if (froth[a] > 0) {
+        const t = frothTop[a];
+        froth[a] = froth[a] < 1e-7 ? 0 : froth[a] * (t >= 0 && type[t + up] === FLUID ? fw : fd);
+      }
+      frothTop[a] = -1;
+    }
+  }
+
+  /**
+   * Gas leaving the top of bed cell c as v m³ of bubbles stands on the column as froth,
+   * spread over the cell's top face, gMax / (bulkDensity h).
+   */
+  _froth(c: number, v: number): void {
+    // Bubbles that come out under standing water make froth; out of bare grounds they just pop.
+    if (v > 0 && this.gMax[c] > 0 && this.type[c + this.nx] === FLUID) this.froth[c % this.nx] += v * this.bulkDensity * this.h / this.gMax[c];
+  }
+
   _ventAll(c: number): void {
     const gv = this.gasV[c];
     if (gv > 0) { this.gasVented += gv; this.gasV[c] = 0; }
@@ -2487,6 +2522,8 @@ class Sim {
 
   /** Mass balance and brew metrics. Masses in grams. */
   stats() {
+    let frothMax = 0;
+    for (let a = 0; a < this.froth.length; a++) if (this.froth[a] > frothMax) frothMax = this.froth[a];
     const { n, px, py, pc, pm, scene, x0, xoff } = this;
     const { pT, cw } = this;
     let md = 0, ms = 0, msp = 0, mb = 0, sd = 0, ss = 0, td = 0, ts = 0, heatWater = 0, dust = 0, afloat = 0;
@@ -2530,7 +2567,7 @@ class Sim {
       clog: this.clogFactor(),
       // CO₂ in milligrams, in the grounds at the start and still there now; in millilitres, bubbles in
       // the pores, all the gas given off so far and what has left the bed.
-      co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6, released: this.gasReleased * 1e6, vented: this.gasVented * 1e6 },
+      co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6, released: this.gasReleased * 1e6, vented: this.gasVented * 1e6, froth: frothMax * 1000 },
       // Grounds in grams: lying in the bed, being carried by the water, and lost with water that left the scene.
       grounds: { bed: resting * 1000, afloat: afloat * 1000, lost: this.groundsLost * 1000, byGas: this.groundsByGas * 1000 },
       tds: ms > 0 ? ss / ms : 0,

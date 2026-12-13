@@ -542,14 +542,24 @@ test('bubbles push water out of the pores, so a fresh bloom stands higher above 
   assert.ok(Math.abs(lost) < 1e-3, `${lost.toFixed(4)} g of water unaccounted for`);
 });
 
-test('gas venting from a fresh bloom stirs up surface grounds, which settle back with none lost', () => {
+test('gas venting from a fresh bloom froths the pool and stirs up surface grounds, which settle back with none lost', () => {
   const bloom = (roastDays: number) => {
     const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays });
     const auto = new AutoBrew(sim);
-    run(sim, 40, () => auto.update(sim.lastDt));
-    return sim.stats();
+    let peak = 0, drained = NaN;
+    run(sim, 40, () => {
+      auto.update(sim.lastDt);
+      const s = sim.stats();
+      if (s.co2.froth > peak) peak = s.co2.froth;
+      if (sim.time >= 38 && drained !== drained) drained = s.co2.froth;
+    });
+    return { ...sim.stats(), peak, drained };
   };
   const fresh = bloom(3), stale = bloom(60);
+  // Froth stands on the bloom's pool and pops within seconds once the pool has gone.
+  assert.ok(fresh.peak > 2, `froth up to ${fresh.peak.toFixed(2)} mm on fresh grounds`);
+  assert.ok(stale.peak < 0.1 * fresh.peak, `froth up to ${stale.peak.toFixed(2)} mm on stale grounds, ${fresh.peak.toFixed(2)} mm on fresh`);
+  assert.ok(fresh.drained < 0.1, `${fresh.drained.toFixed(2)} mm of froth left at 38 s, after the bloom has drained`);
   assert.ok(fresh.grounds.byGas > 0.1, `${fresh.grounds.byGas.toFixed(3)} g lifted by gas from fresh grounds`);
   assert.ok(stale.grounds.byGas < 0.2 * fresh.grounds.byGas, `${stale.grounds.byGas.toFixed(3)} g lifted by gas from stale grounds, ${fresh.grounds.byGas.toFixed(3)} g from fresh`);
   for (const s of [fresh, stale]) {

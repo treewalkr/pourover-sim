@@ -472,6 +472,69 @@ class Renderer {
     ctx.globalAlpha = 1;
   }
 
+  /**
+   * Froth from the bloom's gas, on the water along the cut (or on the grounds, where the
+   * water has gone). Drawn to scale: a millimetre of froth is a millimetre band.
+   */
+  _drawFroth(ctx: CanvasRenderingContext2D, sim: AnySim): void {
+    const { froth, type, dens, theta, gMax, h } = sim;
+    const xs: number[] = [], ys: number[] = [], ts: number[] = [];
+    // The surface of column `col` (its cells `up` apart, from row jLow): the top of the water
+    // standing on the grounds, or the grounds themselves. A column that runs up into the stream
+    // is left bare: the pour breaks the froth up where it lands.
+    const surface = (col: number, up: number, norm: number): number => {
+      let j = sim.jLow, top = -1;
+      for (; j <= sim.jBedTop + 1 && j < sim.ny; j++) { const c = col + j * up; if (gMax[c] > 0 && theta[c] > 0.02) top = j; }
+      if (top < 0) return NaN;
+      const cb = col + top * up;
+      let y = top + Math.min(1, theta[cb]);
+      for (j = top + 1; j < sim.ny && type[col + j * up] === 1; j++) {
+        if ((j - top) * h > 0.04) return NaN;
+        y = j + Math.min(1, dens[col + j * up] * norm);
+      }
+      return y * h;
+    };
+    if (is3D(sim)) {
+      const kc = (sim.nz - 1) >> 1, base = kc * sim.sz;
+      for (let i = 1; i < sim.nx - 1; i++) {
+        xs.push(sim.ox + (i + 0.5) * h); ys.push(sim.oy + surface(base + i, sim.sy, 1)); ts.push(froth[i + kc * sim.sy]);
+      }
+    } else {
+      for (let i = sim.nx - 1; i >= sim.pad; i--) { xs.push(sim.x0 - ((i + 0.5) * h - sim.xoff)); ys.push(surface(i, sim.nx, sim.fillNorm[i])); ts.push(froth[i]); }
+      for (let i = sim.pad; i < sim.nx; i++) { xs.push(sim.x0 + ((i + 0.5) * h - sim.xoff)); ys.push(surface(i, sim.nx, sim.fillNorm[i])); ts.push(froth[i]); }
+    }
+    // Froth flows out level, so the column-to-column steps are smoothed over.
+    const raw = ts.slice();
+    for (let a = 1; a < ts.length - 1; a++) if (raw[a] > 0) ts[a] = 0.25 * raw[a - 1] + 0.5 * raw[a] + 0.25 * raw[a + 1];
+    this._metres(ctx);
+    ctx.save();
+    const n = xs.length, min = 0.05e-3;
+    for (let a = 0; a < n; a++) {
+      if (!(ts[a] > min) || !(ys[a] === ys[a])) continue;
+      // A run of columns with froth on them, as one band.
+      let b = a;
+      while (b + 1 < n && ts[b + 1] > min && ys[b + 1] === ys[b + 1]) b++;
+      const x0 = xs[a] - 0.5 * h, x1 = xs[b] + 0.5 * h;
+      ctx.beginPath();
+      ctx.moveTo(x0, ys[a]);
+      for (let k = a; k <= b; k++) ctx.lineTo(xs[k], ys[k]);
+      ctx.lineTo(x1, ys[b]); ctx.lineTo(x1, ys[b] + ts[b]);
+      for (let k = b; k >= a; k--) ctx.lineTo(xs[k], ys[k] + ts[k]);
+      ctx.lineTo(x0, ys[a] + ts[a]); ctx.closePath();
+      ctx.fillStyle = 'rgba(226, 204, 168, 0.92)'; ctx.fill();
+      // A few bubbles in the thicker froth, fixed to their column so they do not flicker.
+      ctx.fillStyle = 'rgba(255, 250, 240, 0.75)';
+      for (let k = a; k <= b; k++) {
+        const t = ts[k];
+        if (t < 0.6e-3) continue;
+        const hsh = (((k + 1) * 2654435761) >>> 0) / 4294967296, r = Math.min(0.45e-3, 0.25 * t);
+        ctx.beginPath(); ctx.arc(xs[k] + (hsh - 0.5) * h, ys[k] + t * (0.3 + 0.4 * hsh), r, 0, 2 * Math.PI); ctx.fill();
+      }
+      a = b;
+    }
+    ctx.restore();
+  }
+
   /** A still line under the falling water, so the stream reads as one thread rather than beads. */
   _drawStream(ctx: CanvasRenderingContext2D, sim: AnySim): void {
     if (!sim.pouring || sim.flow <= 0) return;
@@ -663,6 +726,7 @@ class Renderer {
     this._pixels(ctx); ctx.clearRect(0, 0, this.pw, this.ph);
     if (is3D(sim)) this._drawBed3D(ctx, sim, view === 'liquid' ? 1 : 0.2); else this._drawBed(ctx, sim, view === 'liquid' ? 1 : 0.2);
     if (view === 'liquid') { if (is3D(sim)) this._drawGrounds3D(ctx, sim); else this._drawGrounds(ctx, sim); }
+    if (view === 'liquid') this._drawFroth(ctx, sim);
     if (view === 'liquid') this._drawStream(ctx, sim);
     this._pixels(ctx); ctx.drawImage(this.staticFg, 0, 0);
     if (is3D(sim)) this._drawTopView(ctx, sim);
@@ -718,6 +782,12 @@ class Renderer {
       if (d > 0) {
         const s = Math.min(1, (Cs[a] / M[a]) / 0.012), al = 1 - Math.exp(-d / 0.004);
         R += (120 + (74 - 120) * s - R) * al; G += (180 + (40 - 180) * s - G) * al; Bl += (230 + (20 - 230) * s - Bl) * al;
+      }
+      // Froth from the bloom, patchy as it is on a real one.
+      const ft = sim.froth[i + k * sim.sy];
+      if (ft > 0.05e-3) {
+        const hsh = (((a + 1) * 2654435761) >>> 0) / 4294967296, al = (1 - Math.exp(-ft / 1e-3)) * (0.55 + 0.45 * hsh);
+        R += (236 - R) * al; G += (220 - G) * al; Bl += (192 - Bl) * al;
       }
       data[o] = R; data[o + 1] = G; data[o + 2] = Bl; data[o + 3] = 255;
     }
