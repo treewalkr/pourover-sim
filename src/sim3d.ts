@@ -550,7 +550,10 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.cracks = opt.cracks ?? 0.5; this.crackHeal = opt.crackHeal ?? 60; this.crackPerm = 5;
     this.stirLeft = 0; this.stirDepth = opt.stirDepth ?? 0.01; this.stirSpeed = opt.stirSpeed ?? 0.1; this.stirTau = 0.3;
     // Swirling the dripper: its hand moves it round a small circle, which in the dripper's own frame
-    // is a sideways pull of r ω² turning with it.
+    // is a sideways pull of r ω² turning with it. A short spin at the end barely changes the
+    // extraction, as Barista Hustle found ("The Rao Spin"); it does not change the drawdown here,
+    // where real ones shorten or (spun long, Gagné 2019) lengthen it, as there is no sorting of
+    // fines by size and no flow out through the paper above the bed.
     this.swirlLeft = 0; this.swirlOn = 0; this.swirlAngle = 0;
     this.swirlRadius = opt.swirlRadius ?? 0.01; // m
     this.swirlRate = opt.swirlRate ?? 1.5;      // turns a second
@@ -1941,7 +1944,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     // their wakes. The share of the water they stir goes with the gas flux out of the cell below.
     const vent = this.vent, vBub = this.bubbleRise, kVent = this.ventStir * this.bulkDensity * h / (this.ventTau * this.bubbleRise);
     const kBub = vBub > vCrit ? kErode * (vBub - vCrit) : 0;
-    // In the spoon's reach the water moves at least as fast as the spoon, as far as the grounds are concerned.
+    // In the spoon's reach the water moves at least as fast as the spoon, as far as lifting the grounds is concerned.
     const stirring = this.stirLeft > 0, vS = this.stirSpeed, sFloor = this.stirFloor;
     const fSettle = Math.min(1, this.groundsSettle * (g / 9.81) * dt * ih), pack = 0.9;
     const body = bodies[0];
@@ -2036,7 +2039,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
         }
         const fc = fines[c];
         if (fc > 0) {
-          let dm = pm[p] * fc / (por[c] * gMax[c]) * kPore * kPick * sp * (1 + sp * iSpeed);
+          let dm = pm[p] * fc / (por[c] * gMax[c]) * kPore * kPick * speed * (1 + speed * iSpeed);
           if (dm > fc) dm = fc;
           fines[c] = fc - dm; pf[p] += dm / pm[p];
         }
