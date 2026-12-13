@@ -72,7 +72,7 @@ export interface Sim3DOptions {
   cSat?: number; kEx?: number; kSurf?: number;
   kettleTemp?: number; ambient?: number; hAir?: number; hWall?: number; hOut?: number; extractEa?: number;
   /** Days since roasting, CO₂ of a fresh roast (kg/kg) and s for wet grounds to give it off (see sim.ts). */
-  roastDays?: number; co2Fresh?: number; gasTau?: number;
+  roastDays?: number; co2Fresh?: number; gasTau?: number; gasSlow?: number; gasSlowTau?: number;
   /** Roast level (default medium; see ROASTS in sim.ts). */
   roast?: RoastLevel;
   /** How much of their own volume bubbles push the grounds apart by (see sim.ts). */
@@ -272,6 +272,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
   declare co2Fresh: number;
   declare co2Age: number;
   declare gasTau: number;
+  declare gasSlow: number;
+  declare gasSlowTau: number;
   declare gasRise: number;
   declare ventTau: number;
   declare dome: number;
@@ -514,6 +516,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.co2Fresh = opt.co2Fresh ?? 0.007; // kg CO₂ per kg, just roasted and ground medium (Wang & Lim 2014, less 26–59 % lost grinding)
     this.co2Age = 14;
     this.gasTau = opt.gasTau ?? 12;
+    this.gasSlow = opt.gasSlow ?? 0.2;
+    this.gasSlowTau = opt.gasSlowTau ?? 90;
     this.gasRise = 0.003;
     this.ventTau = 0.5;
     this.dome = opt.dome ?? 1;
@@ -1155,7 +1159,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     const ref = 1 / waterViscosity(this.refTemp);
     const phi0 = this.porosity, s0 = 1 - phi0, swell = this.swell, ar = this.absorbRatio;
     const clog = this.clogFactor();
-    const gasK = dt / this.gasTau, arrK = this.extractEa / 8.314, arrRef = 1 / (this.refTemp + 273.15);
+    const gasK = dt / this.gasTau, slowK = dt / this.gasSlowTau, slowKg = this.gasSlow * this.co2PerKg(), arrK = this.extractEa / 8.314, arrRef = 1 / (this.refTemp + 273.15);
     const vBed = 1 / this.bulkDensity, bMax = this.bubbleMax;
     let nBed = 0, top = this.jLow;
     const jTop = Math.min(ny - 2, this.jBedTop);
@@ -1171,7 +1175,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
           const s = s0 * (1 + swell * w) * t1, phi = 1 - s;
           theta[c] = th; wet[c] = w; por[c] = phi; ipor[c] = 1 / phi;
           const a = phi0 / phi, b = s / s0;
-          if (dt > 0) this._degas(c, w, th, gasK, arrK, arrRef);
+          if (dt > 0) this._degas(c, w, th, gasK, slowK, slowKg, arrK, arrRef);
           // Bubbles fill the pores up to bubbleMax; past that, or in loose grounds, they go on up.
           let sg = 0;
           const gv = gasV[c];
@@ -1239,11 +1243,14 @@ class Sim3D<S extends Scene3D = Scene3D> {
   }
 
   /** Wet grounds give off their CO₂ as bubbles in the pores of packed grounds (see sim.ts). */
-  _degas(c: number, w: number, th: number, gasK: number, arrK: number, arrRef: number): void {
+  _degas(c: number, w: number, th: number, gasK: number, slowK: number, slowKg: number, arrK: number, arrRef: number): void {
     const gas = this.gas, g = gas[c];
     if (!(g > 0 && w > 0)) return;
-    const TK = this.bedT[c] + 273.15;
-    const dg = g * (1 - Math.exp(-gasK * w * Math.exp(arrK * (arrRef - 1 / TK))));
+    const TK = this.bedT[c] + 273.15, f = w * Math.exp(arrK * (arrRef - 1 / TK));
+    // Two pools: the gas in the cracks and open cells comes out in seconds, the rest
+    // seeps out of the particles over minutes. The slow pool is what is left last.
+    const slow = Math.min(g, slowKg * this.bedMass[c]), fast = g - slow;
+    const dg = fast * (1 - Math.exp(-gasK * f)) + slow * (1 - Math.exp(-slowK * f));
     gas[c] = g - dg;
     // CO₂ at one atmosphere: ρ = p M / (R T).
     const dv = dg * (8.314 * TK / (101325 * 0.044));

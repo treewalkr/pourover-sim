@@ -457,7 +457,7 @@ test('a finer grind drains more slowly and extracts more', () => {
   assert.ok(fine.ey > coarse.ey + 0.02, `fine ${(fine.ey * 100).toFixed(1)} % vs coarse ${(coarse.ey * 100).toFixed(1)} %`);
 });
 
-test('fresh grounds bubble through the bloom, drain more slowly, and are spent by its end', () => {
+test('fresh grounds bubble through the bloom, drain more slowly, and keep a slow trickle of gas after it', () => {
   const bloom = (roastDays: number) => {
     const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays });
     const auto = new AutoBrew(sim);
@@ -474,7 +474,9 @@ test('fresh grounds bubble through the bloom, drain more slowly, and are spent b
   assert.ok(fresh.s.co2.start > 20 * stale.s.co2.start, `CO₂ ${fresh.s.co2.start.toFixed(0)} mg fresh, ${stale.s.co2.start.toFixed(1)} mg stale`);
   assert.ok(fresh.peak > 1, `fresh grounds hold ${fresh.peak.toFixed(1)} mL of bubbles at most`);
   assert.ok(fresh.at20 < 0.85 * stale.at20, `in the server at 20 s: ${fresh.at20.toFixed(1)} g fresh, ${stale.at20.toFixed(1)} g stale`);
-  assert.ok(fresh.s.co2.left < 0.2 * fresh.s.co2.start, `${fresh.s.co2.left.toFixed(0)} of ${fresh.s.co2.start.toFixed(0)} mg left after the bloom`);
+  // The quick part is gone by the end of the bloom; the slow part, from inside the particles, is not.
+  const left = fresh.s.co2.left / fresh.s.co2.start;
+  assert.ok(left < 0.35 && left > 0.1, `${fresh.s.co2.left.toFixed(0)} of ${fresh.s.co2.start.toFixed(0)} mg left after the bloom`);
 });
 
 test('darker roasts fill a taller bed, hold more gas and give up their solubles faster', () => {
