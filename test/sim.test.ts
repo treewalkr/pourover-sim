@@ -1,7 +1,7 @@
 // Physics checks for the solver. Run with: npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Sim, AutoBrew, v60Scene, FLUID } from '../src/sim.ts';
+import { Sim, AutoBrew, v60Scene, FLUID, ROASTS, type RoastLevel } from '../src/sim.ts';
 
 const mm = 1e-3;
 
@@ -473,4 +473,22 @@ test('fresh grounds bubble through the bloom, drain more slowly, and are spent b
   assert.ok(fresh.peak > 1, `fresh grounds hold ${fresh.peak.toFixed(1)} mL of bubbles at most`);
   assert.ok(fresh.at20 < 0.8 * stale.at20, `in the server at 20 s: ${fresh.at20.toFixed(1)} g fresh, ${stale.at20.toFixed(1)} g stale`);
   assert.ok(fresh.s.co2.left < 0.2 * fresh.s.co2.start, `${fresh.s.co2.left.toFixed(0)} of ${fresh.s.co2.start.toFixed(0)} mg left after the bloom`);
+});
+
+test('darker roasts fill a taller bed, hold more gas and give up their solubles faster', () => {
+  const brew = (roast: RoastLevel) => {
+    const scene = v60Scene();
+    scene.setDose(15, ROASTS[roast].density);
+    const sim = new Sim(scene, { h: 2 * mm, roast });
+    const auto = new AutoBrew(sim);
+    run(sim, 50, () => { auto.update(sim.lastDt); });
+    let left = 0;
+    for (let c = 0; c < sim.sol.length; c++) left += sim.sol[c];
+    return { depth: scene.bedDepth, dose: sim.doseMass, co2: sim.stats().co2.start, taken: 1 - left / (sim.maxYield * sim.doseMass) };
+  };
+  const nordic = brew('nordic'), dark = brew('dark');
+  assert.ok(Math.abs(nordic.dose / dark.dose - 1) < 0.01, `doses ${nordic.dose * 1000} g and ${dark.dose * 1000} g`);
+  assert.ok(dark.depth > 1.05 * nordic.depth, `bed ${(nordic.depth * 1000).toFixed(1)} mm Nordic, ${(dark.depth * 1000).toFixed(1)} mm dark`);
+  assert.ok(dark.co2 > 1.5 * nordic.co2, `CO₂ ${nordic.co2.toFixed(0)} mg Nordic, ${dark.co2.toFixed(0)} mg dark`);
+  assert.ok(dark.taken > 1.2 * nordic.taken, `after 50 s ${(nordic.taken * 100).toFixed(1)} % of the solubles out of Nordic, ${(dark.taken * 100).toFixed(1)} % out of dark`);
 });

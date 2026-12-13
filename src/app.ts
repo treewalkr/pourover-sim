@@ -1,5 +1,5 @@
 /* UI glue: main loop, kettle control, readouts and the weight chart. */
-import { Sim, AutoBrew, v60Scene } from './sim.ts';
+import { Sim, AutoBrew, v60Scene, ROASTS, ROAST_ORDER } from './sim.ts';
 import { Sim3D, kernelsReady } from './sim3d.ts';
 import { Renderer, type ViewName } from './render.ts';
 
@@ -21,11 +21,13 @@ interface State {
   ratio: number;
   temp: number;
   roast: number;
+  /** Index into ROAST_ORDER, lightest first. */
+  level: number;
   running: boolean;
   mode: 'auto' | 'manual';
 }
 /** The keys the range sliders and the radio groups write. */
-type RangeKey = 'flow' | 'height' | 'temp' | 'grind' | 'dose' | 'ratio' | 'roast';
+type RangeKey = 'flow' | 'height' | 'temp' | 'grind' | 'dose' | 'ratio' | 'roast' | 'level';
 type SegmentKey = 'view' | 'speed' | 'detail' | 'model' | 'pattern';
 /** One point of the weight chart, in grams against seconds. */
 interface HistPoint { t: number; poured: number; inServer: number; inDripper: number }
@@ -72,7 +74,7 @@ const speedLabel = (v: number): string => v === 0.25 ? '¼×' : v === 0.5 ? '½�
 
 // A circling pour: the recipe spirals out to this radius, and every turn takes this long.
 const CIRCLE = { radius: 14 * MM, period: 2 };
-const state: State = { model: '3d', pattern: 'circles', view: 'liquid', speed: 1, detail: 'balanced', flow: 6, height: 10, grind: 50, dose: 15, ratio: 15, temp: 93, roast: 14, running: true, mode: 'auto' };
+const state: State = { model: '3d', pattern: 'circles', view: 'liquid', speed: 1, detail: 'balanced', flow: 6, height: 10, grind: 50, dose: 15, ratio: 15, temp: 93, roast: 14, level: 3, running: true, mode: 'auto' };
 const scene = v60Scene({ dose: state.dose });
 const stage = $('stage');
 const renderer = new Renderer(stage, scene);
@@ -86,11 +88,14 @@ let lastStats: Stats | null = null;
 /** The previous brew's curve, drawn faintly for comparison. */
 let lastRun: { hist: HistPoint[] } | null = null;
 
+const roastLevel = () => ROAST_ORDER[state.level];
+/** Set the bed's depth for the dose, at the density of the roast. */
+const fitBed = (): void => { scene.setDose(state.dose, ROASTS[roastLevel()].density); };
 const permeability = () => K_FINE * Math.pow(K_COARSE / K_FINE, state.grind / 100);
 const grindName = () => ['Fine', 'Medium-fine', 'Medium', 'Medium-coarse', 'Coarse'][Math.min(4, Math.floor(state.grind / 20.01))];
 
 function createSim() {
-  const opt = { perm: permeability(), flow: state.flow, kettleTemp: state.temp, roastDays: state.roast };
+  const opt = { perm: permeability(), flow: state.flow, kettleTemp: state.temp, roastDays: state.roast, roast: roastLevel() };
   sim = state.model === '3d' ? new Sim3D(scene, { ...opt, h: DETAIL_3D[state.detail] }) : new Sim(scene, { ...opt, h: DETAIL[state.detail] });
   window.v60 = { sim, state, scene };
 }
@@ -184,7 +189,14 @@ bindRange('height', 'height', () => (state.height === 0 ? 'At the bed' : state.h
 bindRange('temp', 'temp', () => state.temp + ' °C', () => { sim.kettleTemp = state.temp; });
 bindRange('grind', 'grind', () => grindName(), () => sim.setPermeability(permeability()));
 bindRange('dose', 'dose', () => state.dose + ' g', () => {
-  scene.setDose(state.dose);
+  fitBed();
+  sim.buildBed();
+  if (state.mode === 'auto') startAuto(); else resetIdle();
+});
+// Darker beans are lighter for their volume, so the same dose fills a taller bed.
+bindRange('level', 'level', () => ROASTS[roastLevel()].name, () => {
+  sim.setRoast(roastLevel());
+  fitBed();
   sim.buildBed();
   if (state.mode === 'auto') startAuto(); else resetIdle();
 });

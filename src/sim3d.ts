@@ -22,7 +22,7 @@
  *
  * No DOM access here: the same file runs in the browser and under Node.
  */
-import { AIR, FLUID, SOLID } from './sim.ts';
+import { AIR, FLUID, SOLID, applyRoast, type RoastLevel } from './sim.ts';
 import { kernelsWasm } from './kernels.ts';
 
 
@@ -73,6 +73,8 @@ export interface Sim3DOptions {
   kettleTemp?: number; ambient?: number; hAir?: number; hWall?: number; hOut?: number; extractEa?: number;
   /** Days since roasting, CO₂ of a fresh roast (kg/kg) and s for wet grounds to give it off (see sim.ts). */
   roastDays?: number; co2Fresh?: number; gasTau?: number;
+  /** Roast level (default medium; see ROASTS in sim.ts). */
+  roast?: RoastLevel;
   dripperC?: number; serverC?: number; flow?: number;
   /** Use the WebAssembly loops when they are available (default true). */
   kernels?: boolean;
@@ -263,6 +265,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
   declare kMixT: number;
   declare extractEa: number;
   declare roastDays: number;
+  declare roast: RoastLevel;
+  declare roastBase: { kEx: number; co2Fresh: number; finesShare: number };
   declare co2Fresh: number;
   declare co2Age: number;
   declare gasTau: number;
@@ -503,6 +507,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.gasTau = opt.gasTau ?? 12;
     this.gasEscape = 0.4;
     this.bubbleMax = 0.5;
+    this.roastBase = { kEx: this.kEx, co2Fresh: this.co2Fresh, finesShare: this.finesShare };
+    applyRoast(this, opt.roast ?? 'medium');
     this.bodies = [
       { name: 'dripper', C: opt.dripperC ?? 150, area: 0.021, T: this.ambient },
       { name: 'server', C: opt.serverC ?? 250, area: 0.029, T: this.ambient },
@@ -817,6 +823,9 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.groundsLost = 0;
     this.bedState(0);
   }
+
+  /** Change the roast level. Rebuild the bed afterwards (see applyRoast in sim.ts). */
+  setRoast(level: RoastLevel): void { applyRoast(this, level); }
 
   /** kg of CO₂ each kg of grounds gives off, for the roast age. */
   co2PerKg(): number { return this.co2Fresh * Math.exp(-this.roastDays / this.co2Age); }

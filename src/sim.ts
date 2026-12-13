@@ -41,6 +41,56 @@ const TAN30 = Math.tan(Math.PI / 6);
 const W_MIN = 0.01; // face fractions below this are treated as closed
 const PAD = 2;      // ghost columns on the far side of the axis
 const TWO_PI = 2 * Math.PI;
+/** How dark the beans were roasted, lightest first. */
+export type RoastLevel = 'nordic' | 'light' | 'omni' | 'medium' | 'mediumDark' | 'dark';
+/**
+ * What a roast level changes, relative to a medium roast. Darker beans are more
+ * porous and brittle: they give up their solubles faster and a little more fully,
+ * hold more CO₂, shatter into more fines and weigh less for their volume.
+ */
+export interface Roast {
+  name: string;
+  /** Extraction rate, × medium. */
+  extract: number;
+  /** Soluble share of the dose. */
+  yield: number;
+  /** CO₂, × medium. */
+  co2: number;
+  /** Loose fines, × medium. */
+  fines: number;
+  /** Bulk density of the grounds, kg/m³. */
+  density: number;
+}
+export const ROASTS: Record<RoastLevel, Roast> = {
+  nordic:     { name: 'Nordic',      extract: 0.70, yield: 0.255, co2: 0.70, fines: 0.80, density: 440 },
+  light:      { name: 'Light',       extract: 0.80, yield: 0.265, co2: 0.80, fines: 0.88, density: 425 },
+  omni:       { name: 'Omni',        extract: 0.90, yield: 0.272, co2: 0.90, fines: 0.94, density: 412 },
+  medium:     { name: 'Medium',      extract: 1.00, yield: 0.280, co2: 1.00, fines: 1.00, density: 400 },
+  mediumDark: { name: 'Medium-dark', extract: 1.12, yield: 0.287, co2: 1.15, fines: 1.10, density: 385 },
+  dark:       { name: 'Dark',        extract: 1.25, yield: 0.295, co2: 1.30, fines: 1.22, density: 365 },
+};
+export const ROAST_ORDER: RoastLevel[] = ['nordic', 'light', 'omni', 'medium', 'mediumDark', 'dark'];
+
+/** The fields of either solver that the roast level sets. */
+export interface RoastTarget {
+  roast: RoastLevel;
+  roastBase: { kEx: number; co2Fresh: number; finesShare: number };
+  kEx: number; maxYield: number; co2Fresh: number; finesShare: number; bulkDensity: number;
+}
+/**
+ * Set the solver up for a roast level. The bed must be rebuilt afterwards, with the
+ * scene's depth set for the new density: scene.setDose(grams, ROASTS[level].density).
+ */
+export function applyRoast(sim: RoastTarget, level: RoastLevel): void {
+  const r = ROASTS[level], b = sim.roastBase;
+  sim.roast = level;
+  sim.kEx = b.kEx * r.extract;
+  sim.maxYield = r.yield;
+  sim.co2Fresh = b.co2Fresh * r.co2;
+  sim.finesShare = b.finesShare * r.fines;
+  sim.bulkDensity = r.density;
+}
+
 const PERM_REF = 5.2e-10; // m²: the medium grind that extraction rate and fines share are quoted for
 
 /** Cell types on the grid. */
@@ -62,7 +112,7 @@ export interface KettlePlace { x: number; y: number; minY: number; maxY: number 
 export interface SceneOptions {
   /** Depth of the dry bed, m. */
   bedDepth?: number;
-  /** Grams of coffee; sets the bed depth. */
+  /** Grams of coffee; sets the bed depth (at the bulk density of a medium roast). */
   dose?: number;
 }
 
@@ -153,6 +203,8 @@ export interface SimOptions {
   co2Fresh?: number;
   /** s for wet grounds to give off their CO₂, at refTemp. */
   gasTau?: number;
+  /** Roast level (default medium). Set the scene's dose for its density first. */
+  roast?: RoastLevel;
   dripperC?: number;
   serverC?: number;
   flow?: number;
@@ -389,6 +441,8 @@ class Sim {
   declare kMixT: number;
   declare extractEa: number;
   declare roastDays: number;
+  declare roast: RoastLevel;
+  declare roastBase: { kEx: number; co2Fresh: number; finesShare: number };
   declare co2Fresh: number;
   declare co2Age: number;
   declare gasTau: number;
@@ -621,6 +675,9 @@ class Sim {
     this.gasTau = opt.gasTau ?? 12;    // s for wet grounds to give off their gas, at refTemp
     this.gasEscape = 0.4;              // 1/s: how fast bubbles work their way up and out of the bed
     this.bubbleMax = 0.5;              // most of the pore space bubbles can hold before they burst out
+    // Everything above is for a medium roast; the roast level scales some of it.
+    this.roastBase = { kEx: this.kEx, co2Fresh: this.co2Fresh, finesShare: this.finesShare };
+    applyRoast(this, opt.roast ?? 'medium');
     // The dripper and the server each warm up as one body (heat capacity in J/K, outer area in m²).
     this.bodies = [
       { name: 'dripper', C: opt.dripperC ?? 150, area: 0.021, T: this.ambient },
@@ -872,6 +929,9 @@ class Sim {
     this.groundsLost = 0;
     this.bedState(0);
   }
+
+  /** Change the roast level. Rebuild the bed afterwards (see applyRoast). */
+  setRoast(level: RoastLevel): void { applyRoast(this, level); }
 
   /** kg of CO₂ each kg of grounds gives off, for the roast age. */
   co2PerKg(): number { return this.co2Fresh * Math.exp(-this.roastDays / this.co2Age); }
