@@ -459,7 +459,8 @@ test('a finer grind drains more slowly and extracts more', () => {
 
 test('fresh grounds bubble through the bloom, drain more slowly, and keep a slow trickle of gas after it', () => {
   const bloom = (roastDays: number) => {
-    const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays });
+    // No clumps: dry pockets soak up less and let more through, which is not what this is about.
+    const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays, clumps: 0 });
     const auto = new AutoBrew(sim);
     let peak = 0, at20 = 0;
     run(sim, 40, () => {
@@ -483,7 +484,8 @@ test('darker roasts fill a taller bed, hold more gas and give up their solubles 
   const brew = (roast: RoastLevel) => {
     const scene = v60Scene();
     scene.setDose(15, ROASTS[roast].density);
-    const sim = new Sim(scene, { h: 2 * mm, roast });
+    // No clumps: the gassier dark roast would have more dry pockets, which is tested on its own.
+    const sim = new Sim(scene, { h: 2 * mm, roast, clumps: 0 });
     const auto = new AutoBrew(sim);
     run(sim, 50, () => { auto.update(sim.lastDt); });
     let left = 0;
@@ -565,6 +567,31 @@ test('gas venting from a fresh bloom froths the pool and stirs up surface ground
   for (const s of [fresh, stale]) {
     const sum = s.grounds.bed + s.grounds.afloat + s.grounds.lost;
     assert.ok(Math.abs(sum - 15) < 1e-6, `grounds add up to ${sum.toFixed(6)} g`);
+  }
+});
+
+test('fresh grounds clump into dry pockets that the bloom misses and later pours wet, giving up their gas then', () => {
+  const brew = (roastDays: number, clumps: number, seconds: number) => {
+    const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays, clumps });
+    const auto = new AutoBrew(sim);
+    const at: Record<number, ReturnType<Sim['stats']>> = {};
+    run(sim, seconds, () => {
+      auto.update(sim.lastDt);
+      for (const t of [40, 120]) if (!at[t] && sim.time >= t) at[t] = sim.stats();
+    });
+    return at;
+  };
+  const fresh = brew(3, 0.15, 120), smooth = brew(3, 0, 40), stale = brew(60, 0.15, 40);
+  // A few cells the bloom cannot reach count as dry in every bed.
+  const base = smooth[40].dry;
+  assert.ok(fresh[40].dry > base + 0.02, `${(fresh[40].dry * 100).toFixed(1)} % of fresh grounds dry after the bloom, ${(base * 100).toFixed(1)} % without clumps`);
+  assert.ok(stale[40].dry < base + 0.005, `${(stale[40].dry * 100).toFixed(1)} % of stale grounds dry after the bloom`);
+  assert.ok(fresh[120].dry < base + 0.5 * (fresh[40].dry - base), `${(fresh[120].dry * 100).toFixed(1)} % still dry at 2 min`);
+  // The pockets kept their gas through the bloom.
+  assert.ok(fresh[40].co2.left > smooth[40].co2.left, `CO₂ left after the bloom: ${fresh[40].co2.left.toFixed(1)} mg with pockets, ${smooth[40].co2.left.toFixed(1)} mg without`);
+  for (const s of [fresh[40], fresh[120]]) {
+    const lost = s.poured - s.inDripper - s.inServer - s.absorbed - s.spilled;
+    assert.ok(Math.abs(lost) < 1e-3, `${lost.toFixed(4)} g of water unaccounted for`);
   }
 });
 

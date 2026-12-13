@@ -546,6 +546,8 @@ function updateReadouts(perf: { steps: number; ratio: number }): void {
   $('sHeld').textContent = s.held.toFixed(1);
   // Share of the grounds' CO₂ that the water has driven out.
   $('sGas').textContent = s.co2.start > 0 && s.co2.left < s.co2.start ? Math.round(100 * (1 - s.co2.left / s.co2.start)).toString() : '–';
+  // Grounds still dry, once the water has started to soak in.
+  $('sDry').textContent = s.absorbed > 0 ? (100 * s.dry).toFixed(s.dry < 0.1 ? 1 : 0) : '–';
   // How much harder the bottom of the bed has become to flow through.
   $('sClog').textContent = s.poured > 0.5 ? '+' + Math.round((s.clog - 1) * 100) : '–';
   const cup = s.inServer > 1;

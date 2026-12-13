@@ -72,7 +72,7 @@ export interface Sim3DOptions {
   cSat?: number; kEx?: number; kSurf?: number;
   kettleTemp?: number; ambient?: number; hAir?: number; hWall?: number; hOut?: number; extractEa?: number;
   /** Days since roasting, CO₂ of a fresh roast (kg/kg) and s for wet grounds to give it off (see sim.ts). */
-  roastDays?: number; co2Fresh?: number; gasTau?: number; gasSlow?: number; gasSlowTau?: number; gasPush?: number; ventStir?: number; frothTau?: number; frothTauDry?: number;
+  roastDays?: number; co2Fresh?: number; gasTau?: number; gasSlow?: number; gasSlowTau?: number; gasPush?: number; clumps?: number; clumpSlow?: number; ventStir?: number; frothTau?: number; frothTauDry?: number;
   /** Roast level (default medium; see ROASTS in sim.ts). */
   roast?: RoastLevel;
   /** How much of their own volume bubbles push the grounds apart by (see sim.ts). */
@@ -94,6 +94,7 @@ export interface Stats3D {
   /** CO₂ in mg, in the grounds at the start and now; in mL, bubbles in the pores, all given off, and gone out of the bed. */
   co2: { start: number; left: number; bubbles: number; released: number; vented: number; froth: number };
   grounds: { bed: number; afloat: number; lost: number; byGas: number };
+  dry: number;
   tds: number; dripperTds: number; ey: number;
   brewTemp: number; cupTemp: number; bedTemp: number; dripperTemp: number; serverTemp: number;
   heat: { start: number; poured: number; water: number; bed: number; equipment: number; air: number; lost: number };
@@ -359,6 +360,9 @@ class Sim3D<S extends Scene3D = Scene3D> {
   declare gasV: Float64Array;
   declare vent: Float32Array;
   declare froth: Float32Array;
+  declare clump: Uint8Array;
+  declare clumps: number;
+  declare clumpSlow: number;
   declare frothTop: Int32Array;
   declare frothTau: number;
   declare frothTauDry: number;
@@ -527,6 +531,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.gasSlow = opt.gasSlow ?? 0.2;
     this.gasSlowTau = opt.gasSlowTau ?? 90;
     this.gasPush = opt.gasPush ?? 0.3;
+    this.clumps = opt.clumps ?? 0.15; this.clumpSlow = opt.clumpSlow ?? 1000;
     this.bubbleRise = 0.2;
     this.ventStir = opt.ventStir ?? 5;
     this.frothTau = opt.frothTau ?? 8; this.frothTauDry = opt.frothTauDry ?? 2;
@@ -606,6 +611,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.por = f32().fill(1); this.ipor = f32().fill(1);
     this.satNorm = f32();
     this.tip = u8();
+    this.clump = u8();                       // 1 where the grounds are clumped and slow to wet
     this.gas = f64(); this.bub = f32();      // CO₂ still in the grounds (kg), and the pore share its bubbles take
     this.gasV = f64(); this.vent = f32();    // m³ of bubbles in each cell's pores, and the gas leaving through the top of it
     this.froth = new Float32Array(sy * (nz + 1)); this.frothTop = new Int32Array(sy * (nz + 1)).fill(-1); // froth on each column (m thick), and its top bed cell
@@ -843,6 +849,9 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.gasStart = 0;
     for (let c = 0; c < this.N; c++) { this.gas[c] = co2 * this.bedMass0[c]; this.gasStart += this.gas[c]; }
     this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0);
+    // The same pockets every run: a hash of the cell, against a share that falls as the gas goes.
+    const share = this.clumps * Math.min(1, co2 / this.roastBase.co2Fresh);
+    for (let c = 0; c < this.clump.length; c++) this.clump[c] = ((Math.imul(c + 1, 2654435761) >>> 0) / 4294967296) < share ? 1 : 0;
     this.gasReleased = 0; this.gasVented = 0;
     this.bedT.fill(this.ambient);
     this.theta.fill(0); this.bedCell.fill(0); this.wet.fill(0);
@@ -1787,6 +1796,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     const lo = 1.5 * h, hiX = this.nx * h - 1.5 * h, hiY = this.ny * h - 1.5 * h, hiZ = this.nz * h - 1.5 * h;
     const maxMove = 0.6 * h;
     const fAbs = 1 - Math.exp(-dt / this.absorbTau);
+    const fAbsClump = 1 - Math.exp(-dt / (this.absorbTau * (1 + this.clumpSlow))), clump = this.clump;
     const kEx = this.kEx * this.grind * dt, kSurf = this.kSurf * dt, cSat = this.cSat;
     const ar = this.absorbRatio, yieldMax = this.maxYield, mT = this.targetMass();
     const kPick = this.finesPickup * dt, iSpeed = 1 / this.finesSpeed, kPore = this.bulkDensity / this.rho, bedFloor = this.bedFloor;
@@ -1854,8 +1864,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
         const cap = ar * G - soaked[c];
         if (cap > 0) {
           // Dry grounds soak water up; whatever it had dissolved stays with it. Bubbles keep some of it off.
-          let dm = pm[p] * fAbs * (1 - bub[c]);
-          if (pm[p] - dm < 0.1 * mT) dm = pm[p];
+          let dm = pm[p] * (clump[c] ? fAbsClump : fAbs) * (1 - bub[c]);
+          if (!clump[c] && pm[p] - dm < 0.1 * mT) dm = pm[p];
           if (dm > cap) dm = cap;
           sol[c] += pc[p] * dm;
           fines[c] += pf[p] * dm;
@@ -1877,7 +1887,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
         }
         if (kT > 0) {
           const mW = pm[p], th = theta[c];
-          let dm = kT * (sol[c] / (yieldMax * G)) * (cSat - pc[p]) * mW * (th < 1 ? th : 1) * (1 - bub[c]);
+          let dm = kT * (sol[c] / (yieldMax * G)) * (cSat - pc[p]) * mW * (th < 1 ? th : 1) * (1 - bub[c]) * wet[c];
           if (dm > sol[c]) dm = sol[c];
           sol[c] -= dm; pc[p] += dm / mW;
         }
@@ -2153,12 +2163,14 @@ class Sim3D<S extends Scene3D = Scene3D> {
     // Drops in the air count as already in the server.
     let ms = server.mass, ss = server.solute, hs = server.heat;
     for (let d = 0; d < this.nDrips; d++) { ms += this.dm[d]; ss += this.dc[d] * this.dm[d]; hs += this.dm[d] * cw * this.dT[d]; }
-    let bedC = 0, heatBed = 0, loose = 0, loose0 = 0, resting = 0, gasLeft = 0, bubbles = 0;
+    let dryM = 0, bedC = 0, heatBed = 0, loose = 0, loose0 = 0, resting = 0, gasLeft = 0, bubbles = 0;
     for (let c = 0; c < this.N; c++) {
       loose0 += this.fines0[c];
       const G = this.bedMass[c];
       if (!(G > 0)) continue;
       gasLeft += this.gas[c];
+      const wetC = this.absorbRatio > 0 ? this.soaked[c] / (this.absorbRatio * G) : 1;
+      if (wetC < 1) dryM += G * (1 - wetC);
       bubbles += this.gasV[c];
       const cb = G * cCoffee + this.soaked[c] * cw;
       bedC += cb; heatBed += cb * this.bedT[c];
@@ -2181,6 +2193,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
       fines: { start: loose0 * 1000, loose: loose * 1000, moving: dust * 1000, atPaper: this.finesAtPaper * 1000, lost: this.finesLost * 1000 },
       clog: this.clogFactor(),
       co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6, released: this.gasReleased * 1e6, vented: this.gasVented * 1e6, froth: frothMax * 1000 },
+      dry: resting > 0 ? dryM / resting : 0, // share of the grounds still dry
       grounds: { bed: resting * 1000, afloat: afloat * 1000, lost: this.groundsLost * 1000, byGas: this.groundsByGas * 1000 },
       tds: ms > 0 ? ss / ms : 0,
       dripperTds: md > 0 ? sd / md : 0,

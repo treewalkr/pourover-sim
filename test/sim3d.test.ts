@@ -87,7 +87,7 @@ test('3D: a pool in the cone stays still and does not leak through the wall', ()
 
 test('3D: a pour held to one side lands, digs and soaks in on that side', () => {
   const scene = v60Scene({ dose: 15 });
-  const sim = new Sim3D(scene, { h: 4 * mm });
+  const sim = new Sim3D(scene, { h: 4 * mm, clumps: 0 }); // every ground soaks up its fill: no dry pockets
   const off = 20 * mm;
   sim.setKettle(sim.x0 + off, scene.bedTop() + 100 * mm);
   assert.ok(Math.abs(sim.kx - sim.x0 - off) < 1e-9 && sim.kz === 0, 'the spout is where it was put');
