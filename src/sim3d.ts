@@ -511,7 +511,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.extractEa = opt.extractEa ?? 25000;
     // Bloom gas (see sim.ts).
     this.roastDays = opt.roastDays ?? 14;
-    this.co2Fresh = opt.co2Fresh ?? 0.005;
+    this.co2Fresh = opt.co2Fresh ?? 0.007; // kg CO₂ per kg, just roasted and ground medium (Wang & Lim 2014, less 26–59 % lost grinding)
     this.co2Age = 14;
     this.gasTau = opt.gasTau ?? 12;
     this.gasRise = 0.003;
@@ -842,7 +842,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
   setRoast(level: RoastLevel): void { applyRoast(this, level); }
 
   /** kg of CO₂ each kg of grounds gives off, for the roast age. */
-  co2PerKg(): number { return this.co2Fresh * Math.exp(-this.roastDays / this.co2Age); }
+  /** Gas left in the grounds. A finer grind loses more of it while grinding, about 1.8× between coarse and fine. */
+  co2PerKg(): number { return this.co2Fresh * Math.exp(-this.roastDays / this.co2Age) / this.grind; }
 
   setPermeability(K: number): void {
     this.perm = K;

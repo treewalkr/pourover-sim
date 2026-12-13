@@ -61,13 +61,18 @@ export interface Roast {
   /** Bulk density of the grounds, kg/m³. */
   density: number;
 }
+// CO₂ by roast follows Wang & Lim 2014 (about 6 / 11 / 15 mg/g whole bean for light /
+// medium / dark) and Smrke et al. 2018 (light roasts hold far less, dark ones level off).
+// Whether darker roasts extract faster is contested (Rao & Fuller 2018 and cold-brew work
+// say yes, Sci. Rep. 2024 found light roasts faster), so the spread in `extract` is kept mild.
+// Where Nordic and Omni sit is a guess between the measured roasts.
 export const ROASTS: Record<RoastLevel, Roast> = {
-  nordic:     { name: 'Nordic',      extract: 0.70, yield: 0.255, co2: 0.70, fines: 0.80, density: 440 },
-  light:      { name: 'Light',       extract: 0.80, yield: 0.265, co2: 0.80, fines: 0.88, density: 425 },
-  omni:       { name: 'Omni',        extract: 0.90, yield: 0.272, co2: 0.90, fines: 0.94, density: 412 },
+  nordic:     { name: 'Nordic',      extract: 0.85, yield: 0.255, co2: 0.40, fines: 0.80, density: 440 },
+  light:      { name: 'Light',       extract: 0.90, yield: 0.265, co2: 0.50, fines: 0.88, density: 425 },
+  omni:       { name: 'Omni',        extract: 0.95, yield: 0.272, co2: 0.70, fines: 0.94, density: 412 },
   medium:     { name: 'Medium',      extract: 1.00, yield: 0.280, co2: 1.00, fines: 1.00, density: 400 },
-  mediumDark: { name: 'Medium-dark', extract: 1.12, yield: 0.287, co2: 1.15, fines: 1.10, density: 385 },
-  dark:       { name: 'Dark',        extract: 1.25, yield: 0.295, co2: 1.30, fines: 1.22, density: 365 },
+  mediumDark: { name: 'Medium-dark', extract: 1.06, yield: 0.287, co2: 1.20, fines: 1.10, density: 385 },
+  dark:       { name: 'Dark',        extract: 1.12, yield: 0.295, co2: 1.30, fines: 1.22, density: 365 },
 };
 export const ROAST_ORDER: RoastLevel[] = ['nordic', 'light', 'omni', 'medium', 'mediumDark', 'dark'];
 
@@ -679,7 +684,7 @@ class Sim {
     // Bloom gas. Roasting leaves CO₂ in the grounds, less the longer ago it was; hot water drives it
     // out as bubbles. While they sit in the pores they hold water off the grounds and out of the way.
     this.roastDays = opt.roastDays ?? 14;
-    this.co2Fresh = opt.co2Fresh ?? 0.005; // kg of CO₂ per kg of grounds just after roasting
+    this.co2Fresh = opt.co2Fresh ?? 0.007; // kg CO₂ per kg, just roasted and ground medium (Wang & Lim 2014, less 26–59 % lost grinding)
     this.co2Age = 14;                  // days for that to fall by a factor e
     this.gasTau = opt.gasTau ?? 12;    // s for wet grounds to give off their gas, at refTemp
     this.gasRise = 0.003;              // m/s that bubbles work their way up through wet grounds
@@ -949,7 +954,8 @@ class Sim {
   setRoast(level: RoastLevel): void { applyRoast(this, level); }
 
   /** kg of CO₂ each kg of grounds gives off, for the roast age. */
-  co2PerKg(): number { return this.co2Fresh * Math.exp(-this.roastDays / this.co2Age); }
+  /** Gas left in the grounds. A finer grind loses more of it while grinding, about 1.8× between coarse and fine. */
+  co2PerKg(): number { return this.co2Fresh * Math.exp(-this.roastDays / this.co2Age) / this.grind; }
 
   /** Change the grind. The fines not yet washed out scale with it. */
   setPermeability(K: number) {
