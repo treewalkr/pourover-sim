@@ -3,21 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Sim, AutoBrew, v60Scene } from '../src/sim.ts';
 import { Sim3D } from '../src/sim3d.ts';
-
-const mm = 1e-3;
-
-function run(sim: Sim3D, seconds: number, each?: () => void): void {
-  const end = sim.time + seconds;
-  while (sim.time < end) { sim.step(sim.suggestDt()); if (each) each(); }
-}
-const mass = (sim: Sim3D): number => { let m = 0; for (let p = 0; p < sim.n; p++) m += sim.pm[p]; return m; };
-/** Height of the grounds (m) in the column of cells at (x, z) from the axis. */
-const bedHeight = (sim: Sim3D, x: number, z: number): number => {
-  const i = Math.floor((x + sim.xoff) / sim.h), k = Math.floor((z + sim.zoff) / sim.h);
-  let t = 0;
-  for (let j = sim.jLow; j <= sim.jBedTop; j++) t += Math.min(1, sim.theta[i + j * sim.sy + k * sim.sz]);
-  return t * sim.h;
-};
+import { mm, run, mass, bedHeight } from './helpers3d.ts';
 
 test('3D: the grid holds the right dose and the paper has the right opening', () => {
   for (const dose of [10, 15, 20]) {
@@ -185,31 +171,4 @@ test('3D: a recipe poured in circles takes the stream round the axis and wets ev
   const a2 = new AutoBrew(flat, { circle: { radius: 14 * mm, period: 2 } });
   for (let n = 0; n < 50; n++) { const dt = flat.suggestDt(); a2.update(dt); flat.step(dt); }
   assert.ok(Math.abs(flat.kx - flat.x0) < 1e-9, 'the other model still pours on the axis');
-});
-
-test('3D: a spoon stirring the bloom spins the water round the axis, which the bed soon stops; no grounds or water go missing', () => {
-  const sim = new Sim3D(v60Scene(), { h: 4 * mm, roastDays: 3 });
-  const auto = new AutoBrew(sim, { stir: 3 });
-  // Angular momentum about the axis per kilogram of water, m²/s.
-  const spin = (): number => {
-    let l = 0, m = 0;
-    for (let p = 0; p < sim.n; p++) {
-      const x = sim.px[p] - sim.xoff, z = sim.pz[p] - sim.zoff;
-      l += sim.pm[p] * (x * sim.pvz[p] - z * sim.pvx[p]); m += sim.pm[p];
-    }
-    return l / m;
-  };
-  let during = 0, start = -1;
-  run(sim, 18, () => {
-    auto.update(sim.lastDt);
-    if (sim.stirLeft > 0) { if (start < 0) start = sim.time; during = Math.max(during, spin()); }
-  });
-  assert.ok(start > 0, 'the stir starts once the bloom is poured');
-  assert.ok(during > 1e-4, `${(during * 1e6).toFixed(0)} mm²/s of spin while stirring`);
-  assert.ok(Math.abs(spin()) < 0.1 * during, `${(spin() * 1e6).toFixed(0)} mm²/s left at 18 s`);
-  const s = sim.stats();
-  const grounds = s.grounds.bed + s.grounds.afloat + s.grounds.lost;
-  assert.ok(Math.abs(grounds - 15) < 1e-3, `${grounds.toFixed(4)} g of grounds`);
-  const lost = s.poured - s.inDripper - s.inServer - s.absorbed - s.spilled;
-  assert.ok(Math.abs(lost) < 1e-3, `${lost.toFixed(4)} g of water unaccounted for`);
 });

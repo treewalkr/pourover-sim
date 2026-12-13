@@ -72,7 +72,7 @@ export interface Sim3DOptions {
   cSat?: number; kEx?: number; kSurf?: number;
   kettleTemp?: number; ambient?: number; hAir?: number; hWall?: number; hOut?: number; extractEa?: number;
   /** Days since roasting, CO₂ of a fresh roast (kg/kg) and s for wet grounds to give it off (see sim.ts). */
-  roastDays?: number; co2Fresh?: number; gasTau?: number; gasSlow?: number; gasSlowTau?: number; gasPush?: number; clumps?: number; clumpSlow?: number; cracks?: number; crackHeal?: number; stirDepth?: number; stirSpeed?: number; ventStir?: number; frothTau?: number; frothTauDry?: number;
+  roastDays?: number; co2Fresh?: number; gasTau?: number; gasSlow?: number; gasSlowTau?: number; gasPush?: number; clumps?: number; clumpSlow?: number; cracks?: number; crackHeal?: number; stirDepth?: number; stirSpeed?: number; swirlRadius?: number; swirlRate?: number; ventStir?: number; frothTau?: number; frothTauDry?: number;
   /** Roast level (default medium; see ROASTS in sim.ts). */
   roast?: RoastLevel;
   /** How much of their own volume bubbles push the grounds apart by (see sim.ts). */
@@ -372,6 +372,11 @@ class Sim3D<S extends Scene3D = Scene3D> {
   declare stirDepth: number;
   declare stirSpeed: number;
   declare stirTau: number;
+  declare swirlLeft: number;
+  declare swirlOn: number;
+  declare swirlAngle: number;
+  declare swirlRadius: number;
+  declare swirlRate: number;
   declare stirFloor: Int32Array;
   declare frothTop: Int32Array;
   declare frothTau: number;
@@ -544,6 +549,11 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.clumps = opt.clumps ?? 0.15; this.clumpSlow = opt.clumpSlow ?? 1000;
     this.cracks = opt.cracks ?? 0.5; this.crackHeal = opt.crackHeal ?? 60; this.crackPerm = 5;
     this.stirLeft = 0; this.stirDepth = opt.stirDepth ?? 0.01; this.stirSpeed = opt.stirSpeed ?? 0.1; this.stirTau = 0.3;
+    // Swirling the dripper: its hand moves it round a small circle, which in the dripper's own frame
+    // is a sideways pull of r ω² turning with it.
+    this.swirlLeft = 0; this.swirlOn = 0; this.swirlAngle = 0;
+    this.swirlRadius = opt.swirlRadius ?? 0.01; // m
+    this.swirlRate = opt.swirlRate ?? 1.5;      // turns a second
     this.bubbleRise = 0.2;
     this.ventStir = opt.ventStir ?? 5;
     this.frothTau = opt.frothTau ?? 8; this.frothTauDry = opt.frothTauDry ?? 2;
@@ -862,7 +872,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     const co2 = this.co2PerKg();
     this.gasStart = 0;
     for (let c = 0; c < this.N; c++) { this.gas[c] = co2 * this.bedMass0[c]; this.gasStart += this.gas[c]; }
-    this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0); this.crack.fill(0); this.stirLeft = 0;
+    this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0); this.crack.fill(0); this.stirLeft = 0; this.swirlLeft = 0;
     // The same pockets every run: a hash of the cell, against a share that falls as the gas goes.
     const share = this.clumps * Math.min(1, co2 / this.roastBase.co2Fresh);
     for (let c = 0; c < this.clump.length; c++) this.clump[c] = ((Math.imul(c + 1, 2654435761) >>> 0) / 4294967296) < share ? 1 : 0;
@@ -1366,6 +1376,12 @@ class Sim3D<S extends Scene3D = Scene3D> {
   /** Stir the top stirDepth of the bed and the water over it with a spoon, for the given seconds. */
   stir(seconds = 3): void { this.stirLeft = Math.max(this.stirLeft, seconds); }
 
+  /** Swirl the dripper round a swirlRadius circle at swirlRate, for the given seconds. */
+  swirl(seconds = 3): void {
+    if (!(this.swirlLeft > 0)) this.swirlOn = 0;
+    this.swirlLeft = Math.max(this.swirlLeft, seconds);
+  }
+
   /**
    * The spoon's reach in each column of the bed, from its top cell down stirDepth: clumps there
    * break up, cracks close and bubbles are let out through the top.
@@ -1514,6 +1530,27 @@ class Sim3D<S extends Scene3D = Scene3D> {
       }
     }
     if (this.stirLeft > 0) this._stirFlow(dt);
+    if (this.swirlLeft > 0) this._swirlFlow(dt);
+  }
+
+  /**
+   * The swirl's pull on all the water, r ω² turning round with the hand, eased in and out
+   * over half a second as a hand would.
+   */
+  _swirlFlow(dt: number): void {
+    const { sy, sz, nx, nz, type, u, w, mu, mw } = this;
+    const om = 2 * Math.PI * this.swirlRate;
+    const ease = Math.min(1, this.swirlOn / 0.5, this.swirlLeft / 0.5);
+    const a = this.swirlRadius * om * om * ease * dt;
+    const ax = a * Math.cos(this.swirlAngle), az = a * Math.sin(this.swirlAngle);
+    this.swirlAngle += om * dt; this.swirlOn += dt; this.swirlLeft -= dt;
+    for (let k = 1; k < nz - 1; k++) for (let j = this.j0; j <= this.j1; j++) {
+      let c = 1 + j * sy + k * sz;
+      for (let i = 1; i < nx - 1; i++, c++) {
+        if (mu[c] > 0 || type[c] === FLUID || type[c - 1] === FLUID) u[c] += ax;
+        if (mw[c] > 0 || type[c] === FLUID || type[c - sz] === FLUID) w[c] += az;
+      }
+    }
   }
 
   /** The spoon drags the water in its reach round the axis at stirSpeed (solid-body within 1 cm of it). */

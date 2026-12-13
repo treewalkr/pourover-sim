@@ -266,6 +266,10 @@ export interface AutoBrewOptions {
   circle?: Circle | null;
   /** s to stir the bloom with a spoon, once it is poured; 0 for none. */
   stir?: number;
+  /** Swirl the dripper once the bloom is poured (after any stir), or once the last pour is in (3D solver only). */
+  swirl?: 'bloom' | 'last' | null;
+  /** s to swirl for. */
+  swirlFor?: number;
 }
 
 /** What AutoBrew drives: either solver. */
@@ -281,6 +285,7 @@ export interface BrewTarget {
   scene: { kettle?: { y: number } | null };
   setKettle(x: number, y: number, radius?: number, z?: number): void;
   stir(seconds?: number): void;
+  swirl?(seconds?: number): void;
 }
 
 /** Dynamic viscosity of water in Pa·s at T °C (Vogel fit, good from 0 to 100 °C). */
@@ -2737,6 +2742,9 @@ class AutoBrew {
   declare circle: Circle | null;
   declare angle: number;
   declare stir: number;
+  declare swirl: 'bloom' | 'last' | null;
+  declare swirlFor: number;
+  declare swirlAt: number;
 
   constructor(sim: BrewTarget, opt: AutoBrewOptions = {}) {
     this.sim = sim;
@@ -2757,6 +2765,9 @@ class AutoBrew {
     this.circle = opt.circle ?? null;
     this.angle = 0;
     this.stir = opt.stir ?? 0;
+    this.swirl = opt.swirl ?? null;
+    this.swirlFor = opt.swirlFor ?? 3;
+    this.swirlAt = -1;
   }
 
   target() { return this.ratio * this.sim.doseMass * 1000; }
@@ -2774,6 +2785,7 @@ class AutoBrew {
         if (poured >= this.bloomRatio * dose) {
           this.phase = 1;
           if (this.stir > 0) sim.stir(this.stir);
+          if (this.swirl === 'bloom') this.swirlAt = t + this.stir;
         }
         break;
       case 1:
@@ -2788,11 +2800,15 @@ class AutoBrew {
         break;
       case 4:
         this.label = 'Second pour'; pour = true;
-        if (poured >= total) this.phase = 5;
+        if (poured >= total) {
+          this.phase = 5;
+          if (this.swirl === 'last') this.swirlAt = t;
+        }
         break;
       default:
         this.label = this.done ? 'Done' : 'Draw down';
     }
+    if (this.swirlAt >= 0 && t >= this.swirlAt) { sim.swirl?.(this.swirlFor); this.swirlAt = -1; }
     sim.flow = flow;
     sim.pouring = pour;
     if (this.circle && sim.is3D) {
