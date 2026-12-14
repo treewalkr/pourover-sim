@@ -126,3 +126,20 @@ test('fresh grounds dome up during the bloom and settle flat again as the gas le
     `highest rise ${(fresh.peak / mm).toFixed(1)} mm fresh, ${(stale.peak / mm).toFixed(1)} mm stale`);
   assert.ok(fresh.late < 0.3 * fresh.peak, `${(fresh.late / mm).toFixed(1)} mm still up at 38 s, from ${(fresh.peak / mm).toFixed(1)} mm`);
 });
+
+test('a fresh bloom accounts for every milligram of CO₂, and grounds the dome lifts stay part of the bed', () => {
+  // 2 days off roast: the dome lifts grounds out of the top row, and the pour lifts some into the water.
+  const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays: 2 });
+  const auto = new AutoBrew(sim);
+  let stray = 0;
+  run(sim, 50, () => {
+    auto.update(sim.lastDt);
+    for (let c = 0; c < sim.bedMass.length; c++) {
+      if (sim.bedMass[c] > 0 && ((c / sim.nx) | 0) > sim.jBedTop) stray = Math.max(stray, sim.bedMass[c]);
+    }
+  });
+  assert.equal(stray, 0, `${(stray * 1e3).toFixed(3)} g of grounds above the bed's top row`);
+  const c = sim.stats().co2;
+  assert.ok(Math.abs(c.start - c.left - c.out) < 1e-6 * c.start, `CO₂: ${c.start.toFixed(3)} mg at the start, ${c.left.toFixed(3)} left, ${c.out.toFixed(3)} given off`);
+  assert.ok(Math.abs(c.released - c.bubbles - c.vented) < 1e-6 * c.released, `bubbles: ${c.released.toFixed(3)} mL released, ${c.bubbles.toFixed(3)} held, ${c.vented.toFixed(3)} out`);
+});

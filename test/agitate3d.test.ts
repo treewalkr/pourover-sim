@@ -84,3 +84,19 @@ test('3D: a recipe can swirl once the bloom is in, or once the last pour is', ()
     assert.ok(Math.abs(poured - (when === 'bloom' ? bloom : all)) < 1, `${when}: swirled with ${poured.toFixed(0)} g in`);
   }
 });
+
+test('3D: a fresh bloom accounts for every milligram of CO₂, and grounds the dome lifts stay part of the bed', () => {
+  const sim = new Sim3D(v60Scene({ dose: 15 }), { h: 4 * mm, roastDays: 2 });
+  const auto = new AutoBrew(sim);
+  let stray = 0;
+  run(sim, 45, () => {
+    auto.update(sim.lastDt);
+    for (let c = 0; c < sim.bedMass.length; c++) {
+      if (sim.bedMass[c] > 0 && (((c % sim.sz) / sim.sy) | 0) > sim.jBedTop) stray = Math.max(stray, sim.bedMass[c]);
+    }
+  });
+  assert.equal(stray, 0, `${(stray * 1e3).toFixed(3)} g of grounds above the bed's top row`);
+  const c = sim.stats().co2;
+  assert.ok(Math.abs(c.start - c.left - c.out) < 1e-6 * c.start, `CO₂: ${c.start.toFixed(3)} mg at the start, ${c.left.toFixed(3)} left, ${c.out.toFixed(3)} given off`);
+  assert.ok(Math.abs(c.released - c.bubbles - c.vented) < 1e-6 * c.released, `bubbles: ${c.released.toFixed(3)} mL released, ${c.bubbles.toFixed(3)} held, ${c.vented.toFixed(3)} out`);
+});

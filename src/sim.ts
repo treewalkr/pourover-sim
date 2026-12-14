@@ -63,10 +63,11 @@ export interface Roast {
 }
 // CO₂ by roast follows Wang & Lim 2014 (about 6 / 11 / 15 mg/g whole bean for light /
 // medium / dark) and Smrke et al. 2018: light roasts hold far less, and though dark whole
-// beans hold more than medium, ground they give off no more (5.5 mg/g each, fine grind),
+// beans hold more than medium, ground fine they give off no more (about 5.5 mg/g for dark),
 // as grinding loses the rest.
-// Whether darker roasts extract faster is contested (Rao & Fuller 2018 and cold-brew work
-// say yes, Sci. Rep. 2024 found light roasts faster), so the spread in `extract` is kept mild.
+// Whether darker roasts extract faster is contested: TDS rises with roast at a fixed recipe
+// (Rao, Fuller & Grim 2020, Foods 9:902), but in immersion light roasts extracted faster
+// (Liang et al. 2024, Sci. Rep. 14:19298), so the spread in `extract` is kept mild.
 // Where Nordic and Omni sit is a guess between the measured roasts.
 export const ROASTS: Record<RoastLevel, Roast> = {
   nordic:     { name: 'Nordic',      extract: 0.85, yield: 0.255, co2: 0.40, fines: 0.80, density: 440 },
@@ -588,6 +589,8 @@ class Sim {
   declare frothTau: number;
   declare frothTauDry: number;
   declare gasReleased: number;
+  declare gasOutMass: number;
+  declare co2Kg0: number;
   declare gasVented: number;
   declare bedList: Int32Array;
   declare nBed: number;
@@ -720,7 +723,7 @@ class Sim {
     this.groundsFall = 0.05;           // m/s that unsupported grounds drop
     this.groundsSlide = 0.03;          // m/s that grounds slip down a slope steeper than 45°
     this.maxYield = 0.28;              // soluble fraction of the dose
-    this.cSat = opt.cSat ?? 0.09;      // solute mass fraction the water saturates at
+    this.cSat = opt.cSat ?? 0.09;      // solute mass fraction at which the water takes up no more (a fitted cap: coffee solubles do not truly saturate at 9 %)
     this.kEx = opt.kEx ?? 0.034;       // 1/s, extraction rate inside the bed at the reference grind
     this.kSurf = opt.kSurf ?? 0.3;     // 1/s, pickup by agitated water just above the bed
     this.kMix = 0.04;                  // solute exchange between touching particles
@@ -741,14 +744,15 @@ class Sim {
     // out as bubbles. While they sit in the pores they hold water off the grounds and out of the way.
     this.roastDays = opt.roastDays ?? 14;
     this.co2Fresh = opt.co2Fresh ?? 0.007; // kg CO₂ per kg, just roasted and ground medium (Wang & Lim 2014, less 26–59 % lost grinding)
-    this.co2Age = 14;                  // days for that to fall by a factor e
+    this.co2Age = 14;                  // days for that to fall by a factor e (whole beans: a Weibull of scale 8–14 days, Wang & Lim 2014; this is the slow end)
     // The gas diffuses out of the particles: quickly at first, from near their faces, then ever more
     // slowly from deep inside them, with the big ones last. That is a Weibull release of shape 1/2,
-    // 1 - exp(-sqrt(t / gasTau)), the way diffusion out of mixed sizes of particle goes
-    // (Papadopoulou et al. 2006), with gasTau scaling as the particles' size squared.
+    // 1 - exp(-sqrt(t / gasTau)), as fitted to ground coffee (shape 0.46–0.53, Wang & Lim 2014) and as
+    // Fickian diffusion gives (shape ≤ 0.75, Papadopoulou et al. 2006), with gasTau scaling as the
+    // particles' size squared. gasTau itself is set so the bloom lasts as brewers see it.
     this.gasTau = opt.gasTau ?? 8;     // s for wet grounds of the reference grind to give off 63 % of their gas, at refTemp
     // CO₂ diffuses through the grounds faster the hotter they are: 73.6 kJ/mol (Shimoni & Labuza 2000,
-    // as quoted by pourover-physics; measured on dry grounds well below brewing heat). A bloom that
+    // for dry ground coffee well below brewing heat; whole beans gave 29.7, Wang 2014). A bloom that
     // has cooled to 80 °C gives off its gas half as fast as when the next pour heats it back up.
     this.gasEa = opt.gasEa ?? 73600;
     this.gasPush = opt.gasPush ?? 0.3; // share of the bubbles' volume that pushes water out; the rest sits in pores the water has already left (set by eye)
@@ -765,10 +769,11 @@ class Sim {
     // A spoon stirring the bloom: it reaches stirDepth into the bed and keeps everything there moving
     // at least at stirSpeed, so grounds lift and clumps break; bubbles, cracks and the water in the
     // pores are evened out within stirTau. Round the axis it cannot spin the water.
-    // The fines it does not sweep loose any faster than the water would: Barista Hustle found a
-    // stirred bloom gives up much more during the bloom (7 % of a 30 g dose) but makes little
-    // difference to the cup ("Blooming Marvellous", "Stirring Strikes Back"), and a 10 mm stir here
-    // gives +1.2 points by 40 s and +0.9 in the cup. Depth and speed are set by eye.
+    // The fines it does not sweep loose any faster than the water would. Barista Hustle found a
+    // stirred bloom gives up more during the bloom (2.3 g against 1.7 g of a 30 g dose, "Stirring
+    // Strikes Back"), and with 15 g doses no significant difference in the cup ("Blooming
+    // Marvellous"); a 10 mm stir here gives +1.2 points by 40 s and +0.9 in the cup. Depth and
+    // speed are set by eye.
     this.stirLeft = 0;                   // s of stirring still to go
     this.stirDepth = opt.stirDepth ?? 0.01; // m below the bed's surface the spoon reaches
     this.stirSpeed = opt.stirSpeed ?? 0.1;  // m/s, twice what it takes to lift grounds
@@ -778,7 +783,7 @@ class Sim {
     this.knockSpeed = this.erodeSpeed;   // m/s the water over the bed has to exceed
     this.knockDepth = 0.005;             // m into the bed it reaches
     this.knockTau = 0.5;                 // s for it to let the bubbles there out
-    this.bubbleRise = 0.2;             // m/s, a millimetre bubble rising through water (Clift, Grace & Weber 1978)
+    this.bubbleRise = 0.2;             // m/s, a millimetre bubble rising through clean water (Clift, Grace & Weber 1978); in coffee, whose surfactants make bubbles rise as rigid spheres, nearer 0.15
     this.ventStir = opt.ventStir ?? 5; // water stirred by a bubble's wake, × its volume (set by eye; 0: venting lifts nothing)
     this.frothTau = opt.frothTau ?? 8; // s for froth on standing water to pop (set by eye)
     this.frothTauDry = opt.frothTauDry ?? 5; // ...and on wet grounds with no water over them
@@ -789,7 +794,7 @@ class Sim {
     this.dome = opt.dome ?? 1;         // share of their own volume by which bubbles push the grounds apart (0: no dome)
     // With 3-day-old grounds the crust (grounds and froth) rises 8–9 mm at most. Nobody seems to have
     // measured it: brewing guides say 10–20 mm for very fresh coffee.
-    this.domeFree = 0.1;               // share of the pore space bubbles fill before they start to
+    this.domeFree = 0.1;               // share of the pore space bubbles fill before they start to push the grounds apart
     this.bubbleMax = 0.5;              // most of the pore space bubbles can hold before they burst out
     // Everything above is for a medium roast; the roast level scales some of it.
     this.roastBase = { kEx: this.kEx, co2Fresh: this.co2Fresh, finesShare: this.finesShare };
@@ -1040,13 +1045,14 @@ class Sim {
     for (let c = 0; c < N; c++) this.sol[c] = this.maxYield * this.bedMass0[c];
     this.fines.set(this.fines0);
     const co2 = this.co2PerKg();
+    this.co2Kg0 = co2;                 // kg/kg the grounds started with, which the release's progress is measured against
     this.gasStart = 0;
     for (let c = 0; c < N; c++) { this.gas[c] = co2 * this.bedMass0[c]; this.gasStart += this.gas[c]; }
     this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0); this.crack.fill(0); this.knock.fill(0); this.stirLeft = 0;
     // The same pockets every run: a hash of the cell, against a share that falls as the gas goes.
     const share = this.clumps * Math.min(1, co2 / this.roastBase.co2Fresh);
     for (let c = 0; c < this.clump.length; c++) this.clump[c] = ((Math.imul(c + 1, 2654435761) >>> 0) / 4294967296) < share ? 1 : 0;
-    this.gasReleased = 0; this.gasVented = 0;
+    this.gasReleased = 0; this.gasVented = 0; this.gasOutMass = 0;
     this.bedT.fill(this.ambient);
     this.theta.fill(0); this.bedCell.fill(0); this.wet.fill(0);
     this.por.fill(1); this.ipor.fill(1); this.visc.fill(0); this.slow.fill(1);
@@ -1061,8 +1067,7 @@ class Sim {
   /** Change the roast level. Rebuild the bed afterwards (see applyRoast). */
   setRoast(level: RoastLevel): void { applyRoast(this, level); }
 
-  /** kg of CO₂ each kg of grounds gives off, for the roast age. */
-  /** Gas left in the grounds. A finer grind loses more of it while grinding, about 1.8× between coarse and fine. */
+  /** kg of CO₂ each kg of grounds gives off, for the roast age. A finer grind loses more of it while grinding, about 1.8× between coarse and fine. */
   co2PerKg(): number { return this.co2Fresh * Math.exp(-this.roastDays / this.co2Age) / this.grind; }
 
   /** Change the grind. The fines not yet washed out scale with it. */
@@ -1546,7 +1551,7 @@ class Sim {
     const phi0 = this.porosity, s0 = 1 - phi0, swell = this.swell, ar = this.absorbRatio;
     const clog = this.clogFactor();
     const arrRef = 1 / (this.refTemp + 273.15);
-    const gasK = dt * this.grind * this.grind / this.gasTau, co2 = this.co2PerKg(), gasArr = this.gasEa / 8.314;
+    const gasK = dt * this.grind * this.grind / this.gasTau, co2 = this.co2Kg0, gasArr = this.gasEa / 8.314;
     const vBed = 1 / this.bulkDensity, bMax = this.bubbleMax;
     const crack = this.crack, heal = Math.exp(-dt / this.crackHeal), cp = this.crackPerm;
     let nBed = 0, top = this.jLow;
@@ -1613,7 +1618,7 @@ class Sim {
     gas[c] = left;
     // CO₂ at one atmosphere: ρ = p M / (R T).
     const dv = dg * (8.314 * TK / (101325 * 0.044));
-    this.gasReleased += dv;
+    this.gasReleased += dv; this.gasOutMass += dg;
     if (th >= 0.5) this.gasV[c] += dv; else this._pushUp(c, dv);
   }
 
@@ -1631,7 +1636,8 @@ class Sim {
     for (let a = c + up; a < gMax.length && gMax[a] > 0 && bedMass[a] >= 0.5 * gMax[a]; a += up) {
       last = a;
       const room = room0 * gMax[a] - gasV[a];
-      if (room <= 0) continue;
+      // A cell already full of bubbles passes them all on, and is cracked by them.
+      if (room <= 0) { this._crack(a, v); continue; }
       if (v <= room) { gasV[a] += v; return; }
       gasV[a] += room; v -= room;
       this._crack(a, v);
@@ -1722,8 +1728,6 @@ class Sim {
     }
   }
 
-  /** Move m kg of grounds from cell a to cell b, with their share of what a's grounds hold. */
-  /** A cell that has lost all its grounds lets its bubbles go. */
   /** Stir the top stirDepth of the bed and the water over it with a spoon, for the given seconds. */
   stir(seconds = 3): void { this.stirLeft = Math.max(this.stirLeft, seconds); }
 
@@ -1809,15 +1813,34 @@ class Sim {
    */
   _froth(c: number, v: number): void {
     // Bubbles that come out under standing water, or through wet grounds, make froth; out of dry ones they just pop.
-    if (v > 0 && this.gMax[c] > 0 && (this.type[c + this.nx] === FLUID || this.wet[c] >= 0.5)) this.froth[c % this.nx] += v * this.bulkDensity * this.h / this.gMax[c];
+    // Wetness from what the grounds have soaked up, as `wet` may not be worked out for this cell yet this step.
+    if (v > 0 && this.gMax[c] > 0 && (this.type[c + this.nx] === FLUID || this._wetNow(c) >= 0.5)) this.froth[c % this.nx] += v * this.bulkDensity * this.h / this.gMax[c];
   }
 
+  /** How soaked cell c's grounds are, 0 to 1. */
+  _wetNow(c: number): number {
+    const G = this.bedMass[c], ar = this.absorbRatio;
+    return ar > 0 ? (G > 0 ? Math.min(1, this.soaked[c] / (ar * G)) : 0) : 1;
+  }
+
+  /**
+   * kg of CO₂ that leaves cell c's grounds straight into the water over them, as bubbles.
+   * It makes no froth: the water that lifted the grounds is moving fast and breaks it up.
+   */
+  _gasOut(c: number, kg: number): void {
+    if (!(kg > 0)) return;
+    const dv = kg * (8.314 * (this.bedT[c] + 273.15) / (101325 * 0.044));
+    this.gasOutMass += kg; this.gasReleased += dv; this.gasVented += dv;
+  }
+
+  /** A cell that has lost all its grounds lets its bubbles go. */
   _ventAll(c: number): void {
     const gv = this.gasV[c];
     if (gv > 0) { this.gasVented += gv; this.gasV[c] = 0; }
     this.vent[c] = 0;
   }
 
+  /** Move m kg of grounds from cell a to cell b, with their share of what a's grounds hold. */
   _moveGrounds(a: number, b: number, m: number): void {
     const { bedMass, soaked, sol, fines, bedT, cw, cCoffee } = this;
     const G = bedMass[a];
@@ -1833,6 +1856,9 @@ class Sim {
     gas[b] += gx;
     if (m === G) { bedMass[a] = 0; soaked[a] = 0; sol[a] = 0; fines[a] = 0; gas[a] = 0; this.bub[a] = 0; this.crack[a] = 0; this._ventAll(a); }
     else { bedMass[a] = G - m; soaked[a] -= w; sol[a] -= so; fines[a] -= f; gas[a] -= gx; }
+    // Grounds the dome lifts into the row above the bed are still bed.
+    const j = (b / this.nx) | 0;
+    if (j > this.jBedTop) this.jBedTop = j;
   }
 
   /**
@@ -1875,7 +1901,8 @@ class Sim {
     const x = m / G, w = x * soaked[b], so = x * sol[b], f = x * fines[b];
     const cp = pm[p] * cw + pg[p] * cCoffee + pga[p] * cw, ca = m * cCoffee + w * cw;
     pT[p] = (cp * pT[p] + ca * bedT[b]) / (cp + ca);
-    // Grounds stirred up into the water lose what gas they had left.
+    // Grounds stirred up into the water give off what gas they had left, there and then.
+    this._gasOut(b, x * this.gas[b]);
     if (m === G) { bedMass[b] = 0; soaked[b] = 0; sol[b] = 0; fines[b] = 0; this.gas[b] = 0; this.bub[b] = 0; this.crack[b] = 0; this._ventAll(b); }
     else { bedMass[b] = G - m; soaked[b] -= w; sol[b] -= so; fines[b] -= f; this.gas[b] *= 1 - x; }
     // Being stirred up shakes the loose fines out into the water.
@@ -2372,7 +2399,7 @@ class Sim {
       }
       const x = px[p], y = py[p];
       if (!(x < hiX && y > lo && y < hiY)) {
-        this.soluteLost += pc[p] * pm[p];
+        this.soluteLost += pc[p] * pm[p] + pgs[p]; // with the solubles still in the grounds it carries
         this.finesLost += pf[p] * pm[p];
         this.groundsLost += pg[p];
         this.lostMass += pm[p];
@@ -2749,7 +2776,7 @@ class Sim {
       clog: this.clogFactor(),
       // CO₂ in milligrams, in the grounds at the start and still there now; in millilitres, bubbles in
       // the pores, all the gas given off so far and what has left the bed.
-      co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6, released: this.gasReleased * 1e6, vented: this.gasVented * 1e6, froth: frothMax * 1000 },
+      co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6, released: this.gasReleased * 1e6, out: this.gasOutMass * 1e6, vented: this.gasVented * 1e6, froth: frothMax * 1000 },
       // Grounds in grams: lying in the bed, being carried by the water, and lost with water that left the scene.
       dry: resting > 0 ? dryM / resting : 0, // share of the grounds still dry
       crack: resting > 0 ? crackM / resting : 0, // how cracked the bed is, by mass, 0 to 1
@@ -2769,10 +2796,11 @@ class Sim {
 }
 
 /**
- * A scripted three-pour recipe: bloom, then two main pours, all down the
- * centre of the bed. (A pour circling the axis would have to be modelled as
- * water landing on the whole circle at once, and that drives a fountain up the
- * middle which a real circling stream does not.) Call update() before every sim step.
+ * A scripted three-pour recipe: bloom, then two main pours, down the centre of
+ * the bed or, in 3D, circling it. Round the axis the pour stays in the centre: a
+ * circling one would have to be modelled as water landing on the whole circle at
+ * once, and that drives a fountain up the middle which a real circling stream does
+ * not. It can stir the bloom and, in 3D, swirl the dripper. Call update() before every sim step.
  */
 class AutoBrew {
   declare sim: BrewTarget;

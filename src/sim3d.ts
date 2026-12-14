@@ -92,7 +92,7 @@ export interface Stats3D {
   fines: { start: number; loose: number; moving: number; atPaper: number; lost: number };
   clog: number;
   /** CO₂ in mg, in the grounds at the start and now; in mL, bubbles in the pores, all given off, and gone out of the bed. */
-  co2: { start: number; left: number; bubbles: number; released: number; vented: number; froth: number };
+  co2: { start: number; left: number; bubbles: number; released: number; out: number; vented: number; froth: number };
   grounds: { bed: number; afloat: number; lost: number; byGas: number };
   dry: number;
   crack: number;
@@ -385,6 +385,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
   declare frothTau: number;
   declare frothTauDry: number;
   declare gasReleased: number;
+  declare gasOutMass: number;
+  declare co2Kg0: number;
   declare gasVented: number;
   declare bedList: Int32Array;
   declare nBed: number;
@@ -553,9 +555,11 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.knockSpeed = this.erodeSpeed; this.knockDepth = 0.005; this.knockTau = 0.5;
     // Swirling the dripper: its hand moves it round a small circle, which in the dripper's own frame
     // is a sideways pull of r ω² turning with it. A short spin at the end barely changes the
-    // extraction, as Barista Hustle found ("The Rao Spin"); it does not change the drawdown here,
-    // where real ones shorten or (spun long, Gagné 2019) lengthen it, as there is no sorting of
-    // fines by size and no flow out through the paper above the bed.
+    // extraction here, as Barista Hustle found side by side ("The Rao Spin"; the extraction their
+    // baristas settled on over months was a point higher). It does not change the drawdown here,
+    // where real ones may shorten it (Barista Hustle: 260 s to 220 s) or, spun long, lengthen it
+    // (Gagné 2019, one brewer: +50 s), as there is no sorting of fines by size and no flow out
+    // through the paper above the bed.
     this.swirlLeft = 0; this.swirlOn = 0; this.swirlAngle = 0;
     this.swirlRadius = opt.swirlRadius ?? 0.01; // m
     this.swirlRate = opt.swirlRate ?? 1.5;      // turns a second
@@ -642,9 +646,9 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.crack = f32();                      // how cracked the grounds are, 0 to 1
     this.gas = f64(); this.bub = f32();      // CO₂ still in the grounds (kg), and the pore share its bubbles take
     this.gasV = f64(); this.vent = f32();    // m³ of bubbles in each cell's pores, and the gas leaving through the top of it
-    this.froth = new Float32Array(sy * (nz + 1)); this.frothTop = new Int32Array(sy * (nz + 1)).fill(-1);
+    this.froth = new Float32Array(sy * (nz + 1)); this.frothTop = new Int32Array(sy * (nz + 1)).fill(-1); // froth on each column (m thick), and its top bed cell
     this.knock = new Float32Array(sy * (nz + 1)); // fastest water over the bed this step, by column (m/s)
-    this.stirFloor = new Int32Array(sy * (nz + 1)).fill(-1); // lowest row a spoon stir reaches, by column // froth on each column (m thick), and its top bed cell
+    this.stirFloor = new Int32Array(sy * (nz + 1)).fill(-1); // lowest row a spoon stir reaches, by column
     this.bedList = new Int32Array(N); this.nBed = 0;
     this.bufG = f64(); this.bufA = f64(); this.bufS = f64(); this.bufH = f64(); this.bufM = f64();
     this.bufList = new Int32Array(N);
@@ -876,13 +880,14 @@ class Sim3D<S extends Scene3D = Scene3D> {
     for (let c = 0; c < this.N; c++) this.sol[c] = this.maxYield * this.bedMass0[c];
     this.fines.set(this.fines0);
     const co2 = this.co2PerKg();
+    this.co2Kg0 = co2;                 // kg/kg the grounds started with, which the release's progress is measured against
     this.gasStart = 0;
     for (let c = 0; c < this.N; c++) { this.gas[c] = co2 * this.bedMass0[c]; this.gasStart += this.gas[c]; }
     this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0); this.crack.fill(0); this.knock.fill(0); this.stirLeft = 0; this.swirlLeft = 0;
     // The same pockets every run: a hash of the cell, against a share that falls as the gas goes.
     const share = this.clumps * Math.min(1, co2 / this.roastBase.co2Fresh);
     for (let c = 0; c < this.clump.length; c++) this.clump[c] = ((Math.imul(c + 1, 2654435761) >>> 0) / 4294967296) < share ? 1 : 0;
-    this.gasReleased = 0; this.gasVented = 0;
+    this.gasReleased = 0; this.gasVented = 0; this.gasOutMass = 0;
     this.bedT.fill(this.ambient);
     this.theta.fill(0); this.bedCell.fill(0); this.wet.fill(0);
     this.por.fill(1); this.ipor.fill(1); this.visc.fill(0); this.slow.fill(1);
@@ -897,8 +902,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
   /** Change the roast level. Rebuild the bed afterwards (see applyRoast in sim.ts). */
   setRoast(level: RoastLevel): void { applyRoast(this, level); }
 
-  /** kg of CO₂ each kg of grounds gives off, for the roast age. */
-  /** Gas left in the grounds. A finer grind loses more of it while grinding, about 1.8× between coarse and fine. */
+  /** kg of CO₂ each kg of grounds gives off, for the roast age. A finer grind loses more of it while grinding, about 1.8× between coarse and fine. */
   co2PerKg(): number { return this.co2Fresh * Math.exp(-this.roastDays / this.co2Age) / this.grind; }
 
   setPermeability(K: number): void {
@@ -1213,7 +1217,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     const phi0 = this.porosity, s0 = 1 - phi0, swell = this.swell, ar = this.absorbRatio;
     const clog = this.clogFactor();
     const arrRef = 1 / (this.refTemp + 273.15);
-    const gasK = dt * this.grind * this.grind / this.gasTau, co2 = this.co2PerKg(), gasArr = this.gasEa / 8.314;
+    const gasK = dt * this.grind * this.grind / this.gasTau, co2 = this.co2Kg0, gasArr = this.gasEa / 8.314;
     const vBed = 1 / this.bulkDensity, bMax = this.bubbleMax;
     const crack = this.crack, heal = Math.exp(-dt / this.crackHeal), cp = this.crackPerm;
     let nBed = 0, top = this.jLow;
@@ -1317,7 +1321,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     gas[c] = left;
     // CO₂ at one atmosphere: ρ = p M / (R T).
     const dv = dg * (8.314 * TK / (101325 * 0.044));
-    this.gasReleased += dv;
+    this.gasReleased += dv; this.gasOutMass += dg;
     if (th >= 0.5) this.gasV[c] += dv; else this._pushUp(c, dv);
   }
 
@@ -1335,7 +1339,8 @@ class Sim3D<S extends Scene3D = Scene3D> {
     for (let a = c + up; a < gMax.length && gMax[a] > 0 && bedMass[a] >= 0.5 * gMax[a]; a += up) {
       last = a;
       const room = room0 * gMax[a] - gasV[a];
-      if (room <= 0) continue;
+      // A cell already full of bubbles passes them all on, and is cracked by them.
+      if (room <= 0) { this._crack(a, v); continue; }
       if (v <= room) { gasV[a] += v; return; }
       gasV[a] += room; v -= room;
       this._crack(a, v);
@@ -1470,7 +1475,23 @@ class Sim3D<S extends Scene3D = Scene3D> {
    */
   _froth(c: number, v: number): void {
     // Bubbles that come out under standing water, or through wet grounds, make froth; out of dry ones they just pop.
-    if (v > 0 && this.gMax[c] > 0 && (this.type[c + this.sy] === FLUID || this.wet[c] >= 0.5)) this.froth[(c % this.sy) + ((c / this.sz) | 0) * this.sy] += v * this.bulkDensity * this.h / this.gMax[c];
+    if (v > 0 && this.gMax[c] > 0 && (this.type[c + this.sy] === FLUID || this._wetNow(c) >= 0.5)) this.froth[(c % this.sy) + ((c / this.sz) | 0) * this.sy] += v * this.bulkDensity * this.h / this.gMax[c];
+  }
+
+  /** How soaked cell c's grounds are, 0 to 1 (see sim.ts). */
+  _wetNow(c: number): number {
+    const G = this.bedMass[c], ar = this.absorbRatio;
+    return ar > 0 ? (G > 0 ? Math.min(1, this.soaked[c] / (ar * G)) : 0) : 1;
+  }
+
+  /**
+   * kg of CO₂ that leaves cell c's grounds straight into the water over them, as bubbles.
+   * It makes no froth: the water that lifted the grounds is moving fast and breaks it up.
+   */
+  _gasOut(c: number, kg: number): void {
+    if (!(kg > 0)) return;
+    const dv = kg * (8.314 * (this.bedT[c] + 273.15) / (101325 * 0.044));
+    this.gasOutMass += kg; this.gasReleased += dv; this.gasVented += dv;
   }
 
   /** A cell that has lost all its grounds lets its bubbles go. */
@@ -1533,6 +1554,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     const x = m / G, w = x * soaked[b], so = x * sol[b], f = x * fines[b];
     const cp = pm[p] * cw + pg[p] * cCoffee + pga[p] * cw, ca = m * cCoffee + w * cw;
     pT[p] = (cp * pT[p] + ca * bedT[b]) / (cp + ca);
+    this._gasOut(b, x * this.gas[b]);
     if (m === G) { bedMass[b] = 0; soaked[b] = 0; sol[b] = 0; fines[b] = 0; this.gas[b] = 0; this.bub[b] = 0; this.crack[b] = 0; this._ventAll(b); }
     else { bedMass[b] = G - m; soaked[b] -= w; sol[b] -= so; fines[b] -= f; this.gas[b] *= 1 - x; }
     pg[p] += m; pga[p] += w; pgs[p] += so; pf[p] += f / pm[p];
@@ -1918,7 +1940,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     const { pc, pm, pT, pf, pg, pga, cw, cCoffee } = this;
     const x = this.ox + this.px[p], z = this.oz + this.pz[p];
     const r = Math.sqrt((x - this.x0) * (x - this.x0) + z * z);
-    this.groundsLost += pg[p];
+    this.groundsLost += pg[p]; this.soluteLost += this.pgs[p]; // the grounds it carries, with their solubles
     this.heatLost += (pg[p] * cCoffee + pga[p] * cw) * pT[p];
     this.finesLost += pf[p] * pm[p];
     if (below && r < this.scene.cone.rLip + 2e-3 && this.nDrips < this.maxDrips) {
@@ -2363,7 +2385,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
       spilled: this.lostMass * 1000,
       fines: { start: loose0 * 1000, loose: loose * 1000, moving: dust * 1000, atPaper: this.finesAtPaper * 1000, lost: this.finesLost * 1000 },
       clog: this.clogFactor(),
-      co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6, released: this.gasReleased * 1e6, vented: this.gasVented * 1e6, froth: frothMax * 1000 },
+      co2: { start: this.gasStart * 1e6, left: gasLeft * 1e6, bubbles: bubbles * 1e6, released: this.gasReleased * 1e6, out: this.gasOutMass * 1e6, vented: this.gasVented * 1e6, froth: frothMax * 1000 },
       dry: resting > 0 ? dryM / resting : 0, // share of the grounds still dry
       crack: resting > 0 ? crackM / resting : 0, // how cracked the bed is, by mass, 0 to 1
       grounds: { bed: resting * 1000, afloat: afloat * 1000, lost: this.groundsLost * 1000, byGas: this.groundsByGas * 1000 },
