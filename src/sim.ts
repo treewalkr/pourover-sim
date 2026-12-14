@@ -46,7 +46,7 @@ export type RoastLevel = 'nordic' | 'light' | 'omni' | 'medium' | 'mediumDark' |
 /**
  * What a roast level changes, relative to a medium roast. Darker beans are more
  * porous and brittle: they give up their solubles faster and a little more fully,
- * hold more CO₂, shatter into more fines and weigh less for their volume.
+ * hold more CO₂ (up to a medium roast's), shatter into more fines and weigh less for their volume.
  */
 export interface Roast {
   name: string;
@@ -62,7 +62,9 @@ export interface Roast {
   density: number;
 }
 // CO₂ by roast follows Wang & Lim 2014 (about 6 / 11 / 15 mg/g whole bean for light /
-// medium / dark) and Smrke et al. 2018 (light roasts hold far less, dark ones level off).
+// medium / dark) and Smrke et al. 2018: light roasts hold far less, and though dark whole
+// beans hold more than medium, ground they give off no more (5.5 mg/g each, fine grind),
+// as grinding loses the rest.
 // Whether darker roasts extract faster is contested (Rao & Fuller 2018 and cold-brew work
 // say yes, Sci. Rep. 2024 found light roasts faster), so the spread in `extract` is kept mild.
 // Where Nordic and Omni sit is a guess between the measured roasts.
@@ -71,8 +73,8 @@ export const ROASTS: Record<RoastLevel, Roast> = {
   light:      { name: 'Light',       extract: 0.90, yield: 0.265, co2: 0.50, fines: 0.88, density: 425 },
   omni:       { name: 'Omni',        extract: 0.95, yield: 0.272, co2: 0.70, fines: 0.94, density: 412 },
   medium:     { name: 'Medium',      extract: 1.00, yield: 0.280, co2: 1.00, fines: 1.00, density: 400 },
-  mediumDark: { name: 'Medium-dark', extract: 1.06, yield: 0.287, co2: 1.20, fines: 1.10, density: 385 },
-  dark:       { name: 'Dark',        extract: 1.12, yield: 0.295, co2: 1.30, fines: 1.22, density: 365 },
+  mediumDark: { name: 'Medium-dark', extract: 1.06, yield: 0.287, co2: 1.00, fines: 1.10, density: 385 },
+  dark:       { name: 'Dark',        extract: 1.12, yield: 0.295, co2: 1.00, fines: 1.22, density: 365 },
 };
 export const ROAST_ORDER: RoastLevel[] = ['nordic', 'light', 'omni', 'medium', 'mediumDark', 'dark'];
 
@@ -770,6 +772,8 @@ class Sim {
     this.gasRise = 0.003;              // m/s that bubbles work their way up through wet grounds
     this.ventTau = 0.5;                // s that the gas leaving the bed's surface is averaged over
     this.dome = opt.dome ?? 1;         // share of their own volume by which bubbles push the grounds apart (0: no dome)
+    // With 3-day-old grounds the crust (grounds and froth) rises 8–9 mm at most. Nobody seems to have
+    // measured it: brewing guides say 10–20 mm for very fresh coffee.
     this.domeFree = 0.1;               // share of the pore space bubbles fill before they start to
     this.bubbleMax = 0.5;              // most of the pore space bubbles can hold before they burst out
     // Everything above is for a medium roast; the roast level scales some of it.
