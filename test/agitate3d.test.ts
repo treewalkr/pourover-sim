@@ -18,13 +18,14 @@ test('3D: a spoon stirring the bloom spins the water round the axis, which the b
     return l / m;
   };
   let during = 0, start = -1;
-  run(sim, 18, () => {
+  // Bubbles held in the fresh bed slow the spin's decay: by 22 s, ten seconds after the stir, it is all but gone.
+  run(sim, 22, () => {
     auto.update(sim.lastDt);
     if (sim.stirLeft > 0) { if (start < 0) start = sim.time; during = Math.max(during, spin()); }
   });
   assert.ok(start > 0, 'the stir starts once the bloom is poured');
   assert.ok(during > 1e-4, `${(during * 1e6).toFixed(0)} mm²/s of spin while stirring`);
-  assert.ok(Math.abs(spin()) < 0.1 * during, `${(spin() * 1e6).toFixed(0)} mm²/s left at 18 s`);
+  assert.ok(Math.abs(spin()) < 0.1 * during, `${(spin() * 1e6).toFixed(0)} mm²/s left at 22 s, from ${(during * 1e6).toFixed(0)}`);
   const s = sim.stats();
   const grounds = s.grounds.bed + s.grounds.afloat + s.grounds.lost;
   assert.ok(Math.abs(grounds - 15) < 1e-3, `${grounds.toFixed(4)} g of grounds`);

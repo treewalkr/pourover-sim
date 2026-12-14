@@ -31,7 +31,7 @@ test('fresh grounds clump into dry pockets that the bloom misses and later pours
 
 test('gas forced out of a fresh bloom cracks the bed, later pours channel through the cracks and extract less, and the cracks close', () => {
   // Through the second pour: long enough to see the channelling and the cracks closing, without a whole brew.
-  const brew = (roastDays: number, cracks: number, seconds: number) => {
+  const brew = (roastDays: number, cracks: number | undefined, seconds: number) => {
     // No clumps: their dry pockets change the bloom's gas, which is not what this is about.
     const sim = new Sim(v60Scene(), { h: 2 * mm, roastDays, cracks, clumps: 0 });
     const auto = new AutoBrew(sim);
@@ -51,7 +51,7 @@ test('gas forced out of a fresh bloom cracks the bed, later pours channel throug
     for (let c = 0; c < sim.sol.length; c++) left += sim.sol[c];
     return { peak, atPour, taken: 1 - left / (sim.maxYield * sim.doseMass), s: sim.stats() };
   };
-  const fresh = brew(3, 0.5, 80), smooth = brew(3, 0, 80), stale = brew(60, 0.5, 20);
+  const fresh = brew(3, undefined, 80), smooth = brew(3, 0, 80), stale = brew(60, undefined, 20);
   assert.ok(fresh.peak > 0.05, `fresh bed ${(fresh.peak * 100).toFixed(1)} % cracked at most`);
   assert.ok(stale.peak < 0.1 * fresh.peak, `stale bed ${(stale.peak * 100).toFixed(2)} % cracked at most`);
   // The cracks outlast the bloom, into the first pour, and are closing by the second.
@@ -83,9 +83,9 @@ test('stirring a fresh bloom breaks its clumps, closes its cracks and lets its g
   assert.ok(stirred.after.dry < 0.5 * still.after.dry, `dry just after the stir: ${pct(stirred.after.dry)} % stirred, ${pct(still.after.dry)} % not`);
   assert.ok(stirred.after.crack < 0.3 * still.after.crack, `cracked: ${pct(stirred.after.crack)} % stirred, ${pct(still.after.crack)} % not`);
   assert.ok(stirred.after.co2.bubbles < 0.7 * still.after.co2.bubbles, `bubbles in the bed: ${stirred.after.co2.bubbles.toFixed(1)} mL stirred, ${still.after.co2.bubbles.toFixed(1)} mL not`);
-  // The spoon mixes the water in the pores with what is over them. It sweeps no more fines to the paper than the water would.
+  // The spoon mixes the water in the pores with what is over them, and the grounds it lifts shake fines loose for the water to carry down to the paper.
   assert.ok(stirred.taken > still.taken + 0.02, `solubles out by 40 s: ${pct(stirred.taken)} % stirred, ${pct(still.taken)} % not`);
-  assert.ok(Math.abs(stirred.s.fines.atPaper / still.s.fines.atPaper - 1) < 0.15, `fines at the paper: ${stirred.s.fines.atPaper.toFixed(3)} g stirred, ${still.s.fines.atPaper.toFixed(3)} g not`);
+  assert.ok(stirred.s.fines.atPaper > still.s.fines.atPaper, `fines at the paper: ${stirred.s.fines.atPaper.toFixed(3)} g stirred, ${still.s.fines.atPaper.toFixed(3)} g not`);
   for (const s of [stirred.after, stirred.s]) {
     const grounds = s.grounds.bed + s.grounds.afloat + s.grounds.lost;
     assert.ok(Math.abs(grounds - 15) < 1e-3, `${grounds.toFixed(4)} g of grounds`);

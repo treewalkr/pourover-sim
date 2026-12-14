@@ -763,7 +763,7 @@ class Sim {
     // Gas forced through pores already full of bubbles cracks the bed open, and the cracks close
     // again as the grounds swell and settle. Water channels through them (set by eye). Bubbles are
     // not let through them any faster: that would vent the bloom before it could dome.
-    this.cracks = opt.cracks ?? 0.5;     // crack opened per pore volume of bubbles forced through a full cell
+    this.cracks = opt.cracks ?? 0.02;    // crack opened per pore volume of bubbles forced through a full cell: about 11 % of a 3-day-old bloom at most
     this.crackHeal = opt.crackHeal ?? 60; // s for a crack to close
     this.crackPerm = 5;                  // × the bed's permeability through a fully cracked cell, less one
     // A spoon stirring the bloom: it reaches stirDepth into the bed and keeps everything there moving

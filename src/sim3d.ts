@@ -550,7 +550,7 @@ class Sim3D<S extends Scene3D = Scene3D> {
     this.gasTau = opt.gasTau ?? 8; this.gasEa = opt.gasEa ?? 73600;
     this.gasPush = opt.gasPush ?? 0.3;
     this.clumps = opt.clumps ?? 0.15; this.clumpSlow = opt.clumpSlow ?? 1000;
-    this.cracks = opt.cracks ?? 0.5; this.crackHeal = opt.crackHeal ?? 60; this.crackPerm = 5;
+    this.cracks = opt.cracks ?? 0.02; this.crackHeal = opt.crackHeal ?? 60; this.crackPerm = 5;
     this.stirLeft = 0; this.stirDepth = opt.stirDepth ?? 0.01; this.stirSpeed = opt.stirSpeed ?? 0.1; this.stirTau = 0.3;
     this.knockSpeed = this.erodeSpeed; this.knockDepth = 0.005; this.knockTau = 0.5;
     // Swirling the dripper: its hand moves it round a small circle, which in the dripper's own frame
