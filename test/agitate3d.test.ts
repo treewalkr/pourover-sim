@@ -35,7 +35,8 @@ test('3D: a spoon stirring the bloom spins the water round the axis, which the b
 test('3D: swirling the dripper after a pour held to one side spins the water and levels the hole the stream dug', () => {
   const pourThenSwirl = (seconds: number) => {
     const scene = v60Scene({ dose: 15 });
-    const sim = new Sim3D(scene, { h: 4 * mm, clumps: 0 });
+    // Stale grounds: gas venting from fresh ones stirs the surface up too, which is not what this is about.
+    const sim = new Sim3D(scene, { h: 4 * mm, clumps: 0, roastDays: 60 });
     const off = 20 * mm;
     sim.setKettle(sim.x0 + off, scene.bedTop() + 100 * mm);
     sim.pouring = true;
@@ -60,7 +61,7 @@ test('3D: swirling the dripper after a pour held to one side spins the water and
   const still = pourThenSwirl(0), swirled = pourThenSwirl(3);
   const um = (x: number) => (x * 1e6).toFixed(0);
   assert.ok(swirled.peak > 3 * still.peak, `spin ${um(swirled.peak)} mm²/s swirled, ${um(still.peak)} mm²/s not`);
-  assert.ok(swirled.end < 0.1 * swirled.peak, `${um(swirled.end)} mm²/s of spin left 4 s after`);
+  assert.ok(swirled.end < 0.1 * swirled.peak, `${um(swirled.end)} mm²/s of spin left 4 s after, from ${um(swirled.peak)}`);
   assert.ok(Math.abs(swirled.hole) < 0.5 * still.hole, `hole ${(swirled.hole / mm).toFixed(1)} mm deep swirled, ${(still.hole / mm).toFixed(1)} mm not`);
   for (const { s } of [still, swirled]) {
     assert.ok(Math.abs(s.grounds.bed + s.grounds.afloat + s.grounds.lost - 15) < 1e-6, 'grounds are conserved');

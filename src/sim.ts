@@ -208,11 +208,10 @@ export interface SimOptions {
   roastDays?: number;
   /** CO₂ a fresh roast gives off when brewed, kg per kg of grounds. */
   co2Fresh?: number;
-  /** s for wet grounds to give off their CO₂, at refTemp. */
+  /** s for wet grounds of the reference grind to give off 63 % of their CO₂, at refTemp. */
   gasTau?: number;
-  /** Share of the CO₂ given off slowly, and its time constant in s. */
-  gasSlow?: number;
-  gasSlowTau?: number;
+  /** J/mol: how much faster hotter grounds give off their CO₂. */
+  gasEa?: number;
   /** How much of the bubbles' volume pushes water out of the pores, 0 to 1. */
   gasPush?: number;
   /** Share of the bed clumped into slow-wetting pockets, for just-roasted medium grounds; 0 for none. */
@@ -229,7 +228,7 @@ export interface SimOptions {
   stirSpeed?: number;
   /** Water a venting bubble's wake stirs, × the bubble's volume; 0 turns venting erosion off. */
   ventStir?: number;
-  /** Seconds for froth to pop on standing water, and on bare grounds. */
+  /** Seconds for froth to pop on standing water, and on wet grounds with none over them. */
   frothTau?: number;
   frothTauDry?: number;
   /** Roast level (default medium). Set the scene's dose for its density first. */
@@ -485,8 +484,11 @@ class Sim {
   declare co2Fresh: number;
   declare co2Age: number;
   declare gasTau: number;
-  declare gasSlow: number;
-  declare gasSlowTau: number;
+  declare gasEa: number;
+  declare knock: Float32Array;
+  declare knockSpeed: number;
+  declare knockDepth: number;
+  declare knockTau: number;
   declare gasPush: number;
   declare bubbleRise: number;
   declare ventStir: number;
@@ -740,9 +742,15 @@ class Sim {
     this.roastDays = opt.roastDays ?? 14;
     this.co2Fresh = opt.co2Fresh ?? 0.007; // kg CO₂ per kg, just roasted and ground medium (Wang & Lim 2014, less 26–59 % lost grinding)
     this.co2Age = 14;                  // days for that to fall by a factor e
-    this.gasTau = opt.gasTau ?? 12;    // s for wet grounds to give off the quick part of their gas, at refTemp
-    this.gasSlow = opt.gasSlow ?? 0.2; // share of the gas that seeps out slowly, from inside the particles
-    this.gasSlowTau = opt.gasSlowTau ?? 90; // s for that slow part
+    // The gas diffuses out of the particles: quickly at first, from near their faces, then ever more
+    // slowly from deep inside them, with the big ones last. That is a Weibull release of shape 1/2,
+    // 1 - exp(-sqrt(t / gasTau)), the way diffusion out of mixed sizes of particle goes
+    // (Papadopoulou et al. 2006), with gasTau scaling as the particles' size squared.
+    this.gasTau = opt.gasTau ?? 8;     // s for wet grounds of the reference grind to give off 63 % of their gas, at refTemp
+    // CO₂ diffuses through the grounds faster the hotter they are: 73.6 kJ/mol (Shimoni & Labuza 2000,
+    // as quoted by pourover-physics; measured on dry grounds well below brewing heat). A bloom that
+    // has cooled to 80 °C gives off its gas half as fast as when the next pour heats it back up.
+    this.gasEa = opt.gasEa ?? 73600;
     this.gasPush = opt.gasPush ?? 0.3; // share of the bubbles' volume that pushes water out; the rest sits in pores the water has already left (set by eye)
     // Fresh grounds are slow to wet, and some of them clump into pockets that the water
     // runs past without soaking, so the bloom leaves them dry. The gas is what keeps water out, so the share follows it (set by eye).
@@ -765,11 +773,18 @@ class Sim {
     this.stirDepth = opt.stirDepth ?? 0.01; // m below the bed's surface the spoon reaches
     this.stirSpeed = opt.stirSpeed ?? 0.1;  // m/s, twice what it takes to lift grounds
     this.stirTau = 0.3;                  // s
+    // Where the pour lands hard, it shakes the bubbles held in the top of the bed loose, as a
+    // spoon does, so the first pour after the bloom sets it bubbling again (set by eye).
+    this.knockSpeed = this.erodeSpeed;   // m/s the water over the bed has to exceed
+    this.knockDepth = 0.005;             // m into the bed it reaches
+    this.knockTau = 0.5;                 // s for it to let the bubbles there out
     this.bubbleRise = 0.2;             // m/s, a millimetre bubble rising through water (Clift, Grace & Weber 1978)
     this.ventStir = opt.ventStir ?? 5; // water stirred by a bubble's wake, × its volume (set by eye; 0: venting lifts nothing)
     this.frothTau = opt.frothTau ?? 8; // s for froth on standing water to pop (set by eye)
-    this.frothTauDry = opt.frothTauDry ?? 2; // ...and on grounds with no water over them
-    this.gasRise = 0.003;              // m/s that bubbles work their way up through wet grounds
+    this.frothTauDry = opt.frothTauDry ?? 5; // ...and on wet grounds with no water over them
+    // Most bubbles stay caught between wet grounds, so the bed keeps bubbling until the next pour
+    // and that pour, shaking them loose and heating the grounds back up, sets it going again (set by eye).
+    this.gasRise = 0.001;              // m/s that bubbles work their way up through wet grounds
     this.ventTau = 0.5;                // s that the gas leaving the bed's surface is averaged over
     this.dome = opt.dome ?? 1;         // share of their own volume by which bubbles push the grounds apart (0: no dome)
     // With 3-day-old grounds the crust (grounds and froth) rises 8–9 mm at most. Nobody seems to have
@@ -876,6 +891,7 @@ class Sim {
     this.vent = new Float32Array(N);     // m³ of gas that has left through the top of the cell, decaying over ventTau
     this.froth = new Float32Array(nx);   // m of froth standing on each ring
     this.stirFloor = new Int32Array(nx).fill(-1); // lowest row a spoon stir reaches, by ring
+    this.knock = new Float32Array(nx);   // fastest water over the bed this step, by ring (m/s)
     this.frothTop = new Int32Array(nx).fill(-1);  // the top bed cell of each ring, this step
     this.bedList = new Int32Array(N); this.nBed = 0; // cells that hold any grounds
     // Grounds sinking out of one cell's water into the next cell down, on their way between particles.
@@ -1026,7 +1042,7 @@ class Sim {
     const co2 = this.co2PerKg();
     this.gasStart = 0;
     for (let c = 0; c < N; c++) { this.gas[c] = co2 * this.bedMass0[c]; this.gasStart += this.gas[c]; }
-    this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0); this.crack.fill(0); this.stirLeft = 0;
+    this.bub.fill(0); this.gasV.fill(0); this.vent.fill(0); this.froth.fill(0); this.crack.fill(0); this.knock.fill(0); this.stirLeft = 0;
     // The same pockets every run: a hash of the cell, against a share that falls as the gas goes.
     const share = this.clumps * Math.min(1, co2 / this.roastBase.co2Fresh);
     for (let c = 0; c < this.clump.length; c++) this.clump[c] = ((Math.imul(c + 1, 2654435761) >>> 0) / 4294967296) < share ? 1 : 0;
@@ -1529,7 +1545,8 @@ class Sim {
     const ref = 1 / waterViscosity(this.refTemp);
     const phi0 = this.porosity, s0 = 1 - phi0, swell = this.swell, ar = this.absorbRatio;
     const clog = this.clogFactor();
-    const gasK = dt / this.gasTau, slowK = dt / this.gasSlowTau, slowKg = this.gasSlow * this.co2PerKg(), arrK = this.extractEa / 8.314, arrRef = 1 / (this.refTemp + 273.15);
+    const arrRef = 1 / (this.refTemp + 273.15);
+    const gasK = dt * this.grind * this.grind / this.gasTau, co2 = this.co2PerKg(), gasArr = this.gasEa / 8.314;
     const vBed = 1 / this.bulkDensity, bMax = this.bubbleMax;
     const crack = this.crack, heal = Math.exp(-dt / this.crackHeal), cp = this.crackPerm;
     let nBed = 0, top = this.jLow;
@@ -1546,7 +1563,7 @@ class Sim {
         const s = s0 * (1 + swell * w) * t1, phi = 1 - s;
         theta[c] = th; wet[c] = w; por[c] = phi; ipor[c] = 1 / phi;
         const a = phi0 / phi, b = s / s0;
-        if (dt > 0) this._degas(c, w, th, gasK, slowK, slowKg, arrK, arrRef);
+        if (dt > 0) this._degas(c, w, th, gasK, co2, gasArr, arrRef);
         // Bubbles fill the pores up to bubbleMax; past that, or in loose grounds, they go on up.
         let sg = 0;
         const gv = gasV[c];
@@ -1574,6 +1591,7 @@ class Sim {
     }
     this.nBed = nBed;
     if (dt > 0 && this.stirLeft > 0) this._stirBed(dt);
+    if (dt > 0) this._knockBed(dt);
     if (dt > 0) this._popFroth(dt);
     this.jBedTop = top;
   }
@@ -1582,15 +1600,17 @@ class Sim {
    * Wet grounds give off their CO₂. In packed grounds it gathers as bubbles in the
    * pores (see _riseGas); in loose grounds it goes straight up.
    */
-  _degas(c: number, w: number, th: number, gasK: number, slowK: number, slowKg: number, arrK: number, arrRef: number): void {
+  _degas(c: number, w: number, th: number, gasK: number, co2: number, gasArr: number, arrRef: number): void {
     const gas = this.gas, g = gas[c];
     if (!(g > 0 && w > 0)) return;
-    const TK = this.bedT[c] + 273.15, f = w * Math.exp(arrK * (arrRef - 1 / TK));
-    // Two pools: the gas in the cracks and open cells comes out in seconds, the rest
-    // seeps out of the particles over minutes. The slow pool is what is left last.
-    const slow = Math.min(g, slowKg * this.bedMass[c]), fast = g - slow;
-    const dg = fast * (1 - Math.exp(-gasK * f)) + slow * (1 - Math.exp(-slowK * f));
-    gas[c] = g - dg;
+    const TK = this.bedT[c] + 273.15, f = w * Math.exp(gasArr * (arrRef - 1 / TK));
+    // How far the release has got shows in the share of the gas left, g / g0 = exp(-L), and
+    // L² goes up with the time the grounds have been wet, scaled by how hot they are.
+    const g0 = co2 * this.bedMass[c], L = g < g0 ? -Math.log(g / g0) : 0;
+    const left = g0 * Math.exp(-Math.sqrt(L * L + gasK * f));
+    if (!(left < g)) return;
+    const dg = g - left;
+    gas[c] = left;
     // CO₂ at one atmosphere: ρ = p M / (R T).
     const dv = dg * (8.314 * TK / (101325 * 0.044));
     this.gasReleased += dv;
@@ -1729,6 +1749,26 @@ class Sim {
     }
   }
 
+  /**
+   * Where water ran over the bed faster than knockSpeed last step, the bubbles held in its top
+   * knockDepth are let out through the top, within knockTau.
+   */
+  _knockBed(dt: number): void {
+    const { frothTop, knock, gMax, gasV, vent } = this, up = this.nx;
+    const nd = Math.max(1, Math.round(this.knockDepth * this.ih)), out = 1 - Math.exp(-dt / this.knockTau), v0 = this.knockSpeed;
+    for (let a = 0; a < knock.length; a++) {
+      const t = frothTop[a], kv = knock[a];
+      knock[a] = 0;
+      if (t < 0 || !(kv > v0)) continue;
+      let v = 0;
+      for (let c = t, n = 0; n < nd && c >= 0 && gMax[c] > 0; n++, c -= up) {
+        const dv = gasV[c] * out;
+        gasV[c] -= dv; v += dv;
+      }
+      if (v > 0) { this.gasVented += v; vent[t] += v; this._froth(t, v); }
+    }
+  }
+
   /** Water in the spoon's reach: what it holds and its heat are evened out within stirTau. */
   _stirMix(dt: number): void {
     const { n, px, py, pm, pc, pT, pg, pga, ih, stirFloor, cw, cCoffee } = this;
@@ -1768,8 +1808,8 @@ class Sim {
    * spread over the cell's top face, gMax / (bulkDensity h).
    */
   _froth(c: number, v: number): void {
-    // Bubbles that come out under standing water make froth; out of bare grounds they just pop.
-    if (v > 0 && this.gMax[c] > 0 && this.type[c + this.nx] === FLUID) this.froth[c % this.nx] += v * this.bulkDensity * this.h / this.gMax[c];
+    // Bubbles that come out under standing water, or through wet grounds, make froth; out of dry ones they just pop.
+    if (v > 0 && this.gMax[c] > 0 && (this.type[c + this.nx] === FLUID || this.wet[c] >= 0.5)) this.froth[c % this.nx] += v * this.bulkDensity * this.h / this.gMax[c];
   }
 
   _ventAll(c: number): void {
@@ -2302,7 +2342,7 @@ class Sim {
     const vent = this.vent, vBub = this.bubbleRise, kVent = this.ventStir * this.bulkDensity * h / (this.ventTau * this.bubbleRise);
     const kBub = vBub > vCrit ? kErode * (vBub - vCrit) : 0;
     // In the spoon's reach the water moves at least as fast as the spoon, as far as lifting the grounds is concerned.
-    const stirring = this.stirLeft > 0, vS = this.stirSpeed, sFloor = this.stirFloor;
+    const stirring = this.stirLeft > 0, vS = this.stirSpeed, sFloor = this.stirFloor, knock = this.knock;
     const fSettle = Math.min(1, this.groundsSettle * (g / 9.81) * dt * ih), pack = 0.9;
     let nBuf = 0;
     for (let p = this.n - 1; p >= 0; p--) {
@@ -2422,6 +2462,7 @@ class Sim {
         }
       } else {
         let b = c - nx;
+        if (bedMass[b] > 0 && speed > knock[b % nx]) knock[b % nx] = speed;
         if (sp > vCrit && kErode > 0 && bedMass[b] > 0 && !tip[b]) this._erode(p, b, kErode * (sp - vCrit) * pm[p]);
         if (kBub > 0 && vent[b] > 0 && bedMass[b] > 0 && !tip[b]) {
           // Gas flux = vent / ventTau over the cell's top face, gMax / (bulkDensity h).

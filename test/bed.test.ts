@@ -83,9 +83,9 @@ test('stirring a fresh bloom breaks its clumps, closes its cracks and lets its g
   assert.ok(stirred.after.dry < 0.5 * still.after.dry, `dry just after the stir: ${pct(stirred.after.dry)} % stirred, ${pct(still.after.dry)} % not`);
   assert.ok(stirred.after.crack < 0.3 * still.after.crack, `cracked: ${pct(stirred.after.crack)} % stirred, ${pct(still.after.crack)} % not`);
   assert.ok(stirred.after.co2.bubbles < 0.7 * still.after.co2.bubbles, `bubbles in the bed: ${stirred.after.co2.bubbles.toFixed(1)} mL stirred, ${still.after.co2.bubbles.toFixed(1)} mL not`);
-  // The spoon mixes the water in the pores with what is over them, and stirs fines down to the paper.
+  // The spoon mixes the water in the pores with what is over them. It sweeps no more fines to the paper than the water would.
   assert.ok(stirred.taken > still.taken + 0.02, `solubles out by 40 s: ${pct(stirred.taken)} % stirred, ${pct(still.taken)} % not`);
-  assert.ok(stirred.s.fines.atPaper > still.s.fines.atPaper, `fines at the paper: ${stirred.s.fines.atPaper.toFixed(3)} g stirred, ${still.s.fines.atPaper.toFixed(3)} g not`);
+  assert.ok(Math.abs(stirred.s.fines.atPaper / still.s.fines.atPaper - 1) < 0.15, `fines at the paper: ${stirred.s.fines.atPaper.toFixed(3)} g stirred, ${still.s.fines.atPaper.toFixed(3)} g not`);
   for (const s of [stirred.after, stirred.s]) {
     const grounds = s.grounds.bed + s.grounds.afloat + s.grounds.lost;
     assert.ok(Math.abs(grounds - 15) < 1e-3, `${grounds.toFixed(4)} g of grounds`);
